@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig, root } from '../src/config.mjs';
 import { openState } from '../src/state.mjs';
 import { makeTelegram } from '../src/telegram.mjs';
 import { runTick } from '../src/worker.mjs';
 import { installDashboardOverlay } from '../src/install-dashboard-overlay.mjs';
+import { providerSettings } from '../src/model-provider.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
@@ -17,13 +18,17 @@ async function main() {
 
   const config = loadConfig();
   if (command === 'ui') {
+    const tailoring = providerSettings(config);
     const web = join(config.careerOps, 'web');
     const marker = join(web, '.next', 'career-ops-harness-overlay');
     const installed = join(config.careerOps, '.harness-dashboard-overlay.json');
     const options = {
       cwd: web,
       env: { ...process.env, CAREER_OPS_ROOT: config.dataRoot, CAREER_OPS_PORTALS: config.fastPortals,
-        CAREER_OPS_HERMES_EVENTS_DIR: dirname(config.eventsInbox), CAREER_OPS_WEB_ALLOWED_HOSTS: '' },
+        CAREER_OPS_PROFILE: join(config.dataRoot, 'config', 'profile.yml'),
+        CAREER_OPS_HERMES_EVENTS_DIR: dirname(config.eventsInbox), CAREER_OPS_WEB_ALLOWED_HOSTS: '',
+        CAREER_OPS_HARNESS_ROOT: root,
+        CAREER_OPS_HARNESS_PROVIDER_DEFAULTS: JSON.stringify(tailoring) },
       stdio: 'inherit'
     };
     const changed = await installDashboardOverlay(config.careerOps);

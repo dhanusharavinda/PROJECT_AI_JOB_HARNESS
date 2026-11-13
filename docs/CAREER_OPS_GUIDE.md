@@ -5,9 +5,19 @@
 1. **Open [Career Ops](http://127.0.0.1:3011/).** If it is offline, run `npm.cmd run ui` in PowerShell from this project folder, then reopen the link.
 2. **Open [CV](http://127.0.0.1:3011/cv)** and check your contact details, Galway location, experience and project evidence. This is the master CV that the dashboard and background worker use.
 3. **Evaluate one job.** In [Pipeline](http://127.0.0.1:3011/pipeline), open a pending employer listing to check that it is still open and matches your level and location. Or paste a direct employer URL into **Today**, select **Evaluation options → Essentials**, then select **Evaluate**. For a first test, [Fin's GTM Engineer (Applied AI) posting](https://job-boards.greenhouse.io/intercom/jobs/7749323) describes work building agents and LLM tools in Dublin or London. It asks for four or more years of relevant experience and at least three office days a week. Pick a Galway or remote role if that commute would not work for you. The first scan put existing roles in the inbox quietly. Start with one evaluation and use **Score shortlist** when you have picked several roles.
-4. **Open the saved report in Pipeline.** Check the fit score, missing requirements and location. If you want to apply, create or review the tailored CV PDF, then open the employer form, verify the answers and submit it yourself. Update the application status in Pipeline after submitting.
+4. **Open the saved report in Pipeline.** Check the score, missing requirements and location. Select **Generate tailored CV (PDF)**, then check the progress in **Workers**. When it finishes, open the PDF in **Documents** or edit the tailored copy in **CV Studio**. Open the employer form, verify the answers and submit it yourself. Update the application status in Pipeline after submitting.
 
-**Codex is connected on this installation.** The background worker invokes the signed-in Codex CLI directly for evaluation and tailoring. Career Ops also detects Codex as the only installed CLI and can pick it for a manual evaluation. To confirm explicitly in your browser, open **Config**, select **Codex**, and select **Save config**. You use the website for manual actions and can leave the Codex desktop app closed. The dashboard and Hermes worker share the same local CV, reports and tracker.
+**Codex is connected on this installation.** The dashboard and Hermes worker use the signed-in Codex CLI by default. The Codex desktop app can stay closed. The dashboard and background worker share the same master CV, reports and tracker.
+
+## Choose the CV tailoring provider
+
+Open [Config](http://127.0.0.1:3011/config), choose **Codex**, **Ollama** or **DeepSeek** under **CV tailoring provider**, then select **Save CV provider**. This choice applies to manual and newly generated background CVs. Manual generation works from an existing report at any score. Background generation still needs the Ireland and fit checks below. The separate CLI setting controls other Career Ops AI actions, such as dashboard evaluation and cover letters.
+
+- **Codex** uses the signed-in CLI on this PC. It is already connected here.
+- **Ollama** uses the local Ollama service and the exact name of an installed local model. Start Ollama first and check names with `ollama list`.
+- **DeepSeek** needs a funded API key in the dashboard launch environment as `DEEPSEEK_API_KEY`, or in this project's ignored `private/harness.json` as `deepseekApiKey` if both the dashboard and Hermes should use it. Restart the dashboard to refresh its key status. Selecting DeepSeek sends the CV, relevant profile context and job details to DeepSeek, and API charges can apply. [DeepSeek API setup](https://api-docs.deepseek.com/)
+
+The selected provider must complete the request. If it fails, the worker reports the error and you can retry or choose a different provider manually. Career Ops checks job titles and facts before marking the PDF ready.
 
 ## What runs automatically
 
@@ -57,7 +67,7 @@ Hermes checks GradIreland's public listings and Eventbrite organiser announcemen
 | **Analytics** | Inspect the funnel, outcomes, role or channel breakdowns and search insights. Accurate results depend on recording applications and outcomes. |
 | **CV** | Edit and preview the master CV. To replace it, select **Upload PDF / TeX**, review the CLI-converted Markdown, then select **Update cv.md**. |
 | **Documents** | Browse generated application documents and locate existing CVs or letters. |
-| **Config** | Choose an installed AI CLI, inspect detected options and configure document templates. The private `config/profile.yml` holds your profile and search preferences. |
+| **Config** | Choose the CV tailoring provider, choose an installed CLI for other AI actions and configure document templates. The private `config/profile.yml` holds your profile and search preferences. |
 | **Apply** | Open assisted prefilling from a job, or go to [Apply](http://127.0.0.1:3011/apply). Check the employer form and submit yourself. |
 | **Workers** | Open [Workers](http://127.0.0.1:3011/jobs) or select a worker indicator to inspect progress and error output for UI jobs. |
 | **Assistant and search** | Use the assistant for questions about your workflow, or press **Ctrl+K** in the dashboard to find a screen or tracked application. |

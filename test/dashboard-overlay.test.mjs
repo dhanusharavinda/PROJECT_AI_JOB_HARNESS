@@ -58,6 +58,44 @@ const exploreView = [
   '<FailedCard onRetry={() => void discover()} />',
 ].join('\n');
 
+const configPage = [
+  'import { ConfigForm } from "@/components/config-form";',
+  '',
+  'export default function ConfigPage() {',
+  '  return <ConfigForm />;',
+  '}',
+].join('\r\n');
+
+const nativeRun = [
+  'import { spawn } from "node:child_process";',
+  'import fs from "node:fs";',
+  'async function POST(req) {',
+  '  if (!input || !requestedCliId) {',
+  '    return new Response("bad input");',
+  '  }',
+  '  const userData = careerOpsRoot();',
+  '  if (!fs.existsSync(userData)) {',
+  '    return new Response("missing root");',
+  '  }',
+  '  const resolved = resolveCliOrFallback(requestedCliId);',
+  '  if (!resolved) {',
+  '    return new Response("CLI unavailable");',
+  '  }',
+  '  return nativeCliStream(resolved);',
+  '}',
+].join('\n');
+
+const jobStore = [
+  '        const cliId = await resolveCliId((stale, replacement) => {',
+  '          addNotice(stale, replacement);',
+  '        });',
+  '        if (!cliId) {',
+  '          feedback.current?.push({ ...job, status: "error" });',
+  '          return;',
+  '        }',
+  '        return dispatchJob(opts, cliId);',
+].join('\n');
+
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'dashboard-overlay-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -71,18 +109,27 @@ async function setup(t) {
   const eventsPath = join(checkout, relativeBase, 'lib', 'hermes-events.mjs');
   const explorePortalsPath = join(checkout, relativeBase, 'lib', 'core', 'portals.ts');
   const exploreViewPath = join(checkout, relativeBase, 'components', 'explore', 'explorer-view.tsx');
+  const configPagePath = join(checkout, relativeBase, 'app', 'config', 'page.tsx');
+  const nativeRunPath = join(checkout, relativeBase, 'app', 'api', 'run', 'route.ts');
+  const jobStorePath = join(checkout, relativeBase, 'components', 'jobs', 'job-store.tsx');
   for (const [path, contents] of [
     [navPath, nav],
     [layoutPath, layout],
     [explorePortalsPath, explorePortals],
     [exploreViewPath, exploreView],
+    [configPagePath, configPage],
+    [nativeRunPath, nativeRun],
+    [jobStorePath, jobStore],
     [join(overlayDir, 'events-data.mjs'), 'export const version = 1;\n'],
     [overlayPage, 'export default function Page() { return null; }\n'],
   ]) {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, contents);
   }
-  return { overlayDir, checkout, overlayPage, installedPage, navPath, layoutPath, eventsPath, explorePortalsPath, exploreViewPath };
+  return {
+    overlayDir, checkout, overlayPage, installedPage, navPath, layoutPath, eventsPath,
+    explorePortalsPath, exploreViewPath, configPagePath, nativeRunPath, jobStorePath,
+  };
 }
 
 test('dashboard overlay adds Events and preserves original navigation, layout and line endings', async t => {
@@ -136,4 +183,38 @@ test('Explore uses the configured Ireland watchlist and only increases depth for
   assert.match(view, /href="\/pipeline".*See Ireland watchlist results/);
   assert.match(view, /<FailedCard onRetry=\{\(\) => void discover\(\)\} \/>/);
   assert.equal(await installDashboardOverlay(paths.checkout, paths), false);
+});
+
+test('dashboard overlay inserts the model settings and routes PDF through the harness before checking for a native CLI', async t => {
+  const paths = await setup(t);
+  assert.equal(await installDashboardOverlay(paths.checkout, paths), true);
+  const config = await readFile(paths.configPagePath, 'utf8');
+  const run = await readFile(paths.nativeRunPath, 'utf8');
+  const store = await readFile(paths.jobStorePath, 'utf8');
+  assert.match(config, /import \{ TailoringProviderPanel \} from "@\/components\/tailoring-provider-panel";\r\n/);
+  assert.match(config, /<TailoringProviderPanel \/>\r\n      <\/div>\r\n      <ConfigForm \/>/);
+  assert.match(run, /import \{ runHarnessTailoring \} from "@\/lib\/harness-tailoring-route"/);
+  assert.match(run, /if \(!input \|\| \(kind !== "pdf" && !requestedCliId\)\)/);
+  assert.match(run, /if \(kind === "pdf"\) return runHarnessTailoring\(\{ input, signal: req\.signal, root: userData, findReportFile \}\);\n  if \(!requestedCliId\)/);
+  assert.ok(run.indexOf('if (!fs.existsSync(userData))') < run.indexOf('return runHarnessTailoring('));
+  assert.ok(run.indexOf('return runHarnessTailoring(') < run.indexOf('const resolved = resolveCliOrFallback('));
+  assert.match(run, /return nativeCliStream\(resolved\)/);
+  assert.match(store, /const cliId = opts\.kind === "pdf" \? null : await resolveCliId/);
+  assert.match(store, /if \(!cliId && opts\.kind !== "pdf"\)/);
+  assert.match(store, /return dispatchJob\(opts, cliId\)/);
+  assert.equal(await installDashboardOverlay(paths.checkout, paths), false);
+});
+
+test('dashboard overlay receipt tracks changes in transformed source even when installation is unchanged', async t => {
+  const paths = await setup(t);
+  await installDashboardOverlay(paths.checkout, paths);
+  const receiptPath = join(paths.checkout, '.harness-dashboard-overlay.json');
+  const previous = JSON.parse(await readFile(receiptPath, 'utf8'));
+  const run = await readFile(paths.nativeRunPath, 'utf8');
+  await writeFile(paths.nativeRunPath, run + '\n// Independent local change\n');
+  assert.equal(await installDashboardOverlay(paths.checkout, paths), false);
+  const current = JSON.parse(await readFile(receiptPath, 'utf8'));
+  assert.deepEqual(previous.files, current.files);
+  assert.equal(previous.transforms['app/layout.tsx'], current.transforms['app/layout.tsx']);
+  assert.notEqual(previous.transforms['app/api/run/route.ts'], current.transforms['app/api/run/route.ts']);
 });

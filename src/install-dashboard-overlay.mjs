@@ -8,6 +8,9 @@ const receiptName = '.harness-dashboard-overlay.json';
 const dash = '\u2014';
 const explorePortalsPath = 'lib/core/portals.ts';
 const exploreViewPath = 'components/explore/explorer-view.tsx';
+const configPagePath = 'app/config/page.tsx';
+const nativeRunPath = 'app/api/run/route.ts';
+const jobStorePath = 'components/jobs/job-store.tsx';
 
 async function readOptional(path) {
   try {
@@ -106,6 +109,77 @@ function installExploreActions(source) {
   ].reduce((text, [before, after]) => replaceAnchor(text, before.join(newline), after.join(newline), exploreViewPath), source);
 }
 
+function installModelPanel(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  return replaceAnchor(source,
+    [
+      'import { ConfigForm } from "@/components/config-form";',
+      '',
+      'export default function ConfigPage() {',
+      '  return <ConfigForm />;',
+      '}',
+    ].join(newline),
+    [
+      'import { ConfigForm } from "@/components/config-form";',
+      'import { TailoringProviderPanel } from "@/components/tailoring-provider-panel";',
+      '',
+      'export default function ConfigPage() {',
+      '  return (',
+      '    <>',
+      '      <div className="mx-auto max-w-2xl px-6 pt-8">',
+      '        <TailoringProviderPanel />',
+      '      </div>',
+      '      <ConfigForm />',
+      '    </>',
+      '  );',
+      '}',
+    ].join(newline),
+    configPagePath,
+  );
+}
+
+function installModelTailoring(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  return [
+    [
+      ['import { spawn } from "node:child_process";', 'import fs from "node:fs";'],
+      [
+        'import { spawn } from "node:child_process";',
+        'import { runHarnessTailoring } from "@/lib/harness-tailoring-route";',
+        'import fs from "node:fs";',
+      ],
+    ],
+    [
+      ['  if (!input || !requestedCliId) {'],
+      ['  if (!input || (kind !== "pdf" && !requestedCliId)) {'],
+    ],
+    [
+      ['  }', '  const resolved = resolveCliOrFallback(requestedCliId);', '  if (!resolved) {'],
+      [
+        '  }',
+        '  if (kind === "pdf") return runHarnessTailoring({ input, signal: req.signal, root: userData, findReportFile });',
+        '  if (!requestedCliId) return Response.json({ error: "cliId required" }, { status: 400 });',
+        '  const resolved = resolveCliOrFallback(requestedCliId);',
+        '  if (!resolved) {',
+      ],
+    ],
+  ].reduce((text, [before, after]) => replaceAnchor(text, before.join(newline), after.join(newline), nativeRunPath), source);
+}
+
+function installModelJobGate(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  return [
+    [
+      ['        const cliId = await resolveCliId((stale, replacement) => {'],
+      ['        const cliId = opts.kind === "pdf" ? null : await resolveCliId((stale, replacement) => {'],
+    ],
+    [
+      ['        });', '        if (!cliId) {', '          feedback.current?.push({ ...job, status: "error" });'],
+      ['        });', '        if (!cliId && opts.kind !== "pdf") {', '          feedback.current?.push({ ...job, status: "error" });'],
+    ],
+  ].reduce((text, [before, after]) => replaceAnchor(text, before.join(newline), after.join(newline), jobStorePath), source);
+}
+
 function hash(text) {
   return createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex');
 }
@@ -133,8 +207,16 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
 
   const source = join(overlayDir, 'web');
   const owned = new Map([['lib/hermes-events.mjs', await readFile(join(overlayDir, 'events-data.mjs'), 'utf8')]]);
+  const transforms = [
+    [explorePortalsPath, installExploreDefaults],
+    [exploreViewPath, installExploreActions],
+    [configPagePath, installModelPanel],
+    [nativeRunPath, installModelTailoring],
+    [jobStorePath, installModelJobGate],
+  ];
+  const managedPaths = new Set(['lib/nav-items.ts', 'app/layout.tsx', ...transforms.map(([name]) => name)]);
   for (const name of (await filesUnder(source)).sort()) {
-    if (owned.has(name) || ['lib/nav-items.ts', 'app/layout.tsx', explorePortalsPath, exploreViewPath].includes(name)) {
+    if (owned.has(name) || managedPaths.has(name)) {
       throw new Error(`Dashboard overlay conflicts with a managed path: ${name}`);
     }
     owned.set(name, await readFile(join(source, name), 'utf8'));
@@ -188,20 +270,22 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
     layoutPath,
   );
 
+  const appliedHashes = new Map([[navPath, hash(changedNav)], [layoutPath, hash(changedLayout)]]);
   if (nav !== changedNav) pendingWrites.set(join(src, navPath), changedNav);
   if (layout !== changedLayout) pendingWrites.set(join(src, layoutPath), changedLayout);
-  for (const [name, transform] of [[explorePortalsPath, installExploreDefaults], [exploreViewPath, installExploreActions]]) {
+  for (const [name, transform] of transforms) {
     const path = join(src, name);
     const before = await readFile(path, 'utf8');
     const after = transform(before);
+    appliedHashes.set(name, hash(after));
     if (before !== after) pendingWrites.set(path, after);
   }
   for (const [path, contents] of pendingWrites) await atomicWrite(path, contents);
 
   const receipt = JSON.stringify({
     version: 1,
-    anchors: hash(installExploreDefaults.toString() + installExploreActions.toString()),
     files: Object.fromEntries([...owned].map(([name, text]) => [name, hash(text)])),
+    transforms: Object.fromEntries(appliedHashes),
   }) + '\n';
   if (receipt !== previousReceipt) await atomicWrite(receiptPath, receipt);
   return pendingWrites.size > 0;
