@@ -3,3 +3,5 @@
 *.py text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
+*.json text eol=lf
+/scripts/git-hooks/* text eol=lf

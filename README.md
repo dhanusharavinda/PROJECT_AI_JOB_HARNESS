@@ -74,3 +74,7 @@ Use `./scripts/hermes.ps1 run` to queue an immediate run, `stop` to pause, or `u
 | Worker says `spawn codex ENOENT` | In PowerShell locate it with `(Get-Command codex.exe).Source` and set `codex` to that absolute executable path in `private/harness.json`. Update it if a Codex desktop upgrade changes its install path. |
 
 Canonical CV, reports, tracker and PDFs live in `private/career-ops-data`. Delivery state lives in `private/harness-state/state.sqlite`. Event history lives in `private/events`. These directories are ignored by Git. Back them up privately. Keep credentials in the existing Codex and Hermes installations. [Architecture and file ownership](docs/ARCHITECTURE.md) explains which component owns each step.
+
+## Git
+
+The local checkout tracks the private GitHub repository on `main`. To enable its optional commit hook in a fresh clone, run `git config --local core.hooksPath scripts/git-hooks`. It pushes successful commits on `main` when the branch tracks `origin/main`. A failed push leaves your commit local. Run `git config --local --unset core.hooksPath` to disable this in the checkout.

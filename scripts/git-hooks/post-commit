@@ -1,0 +1,9 @@
+#!/bin/sh
+# Push this checkout's main commits only when its upstream is origin/main.
+branch=$(git symbolic-ref --quiet --short HEAD) || exit 0
+[ "$branch" = main ] || exit 0
+upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || exit 0
+[ "$upstream" = origin/main ] || exit 0
+if ! git push origin HEAD:refs/heads/main; then
+    printf '%s\n' 'Auto-push failed. The commit is saved locally. Inspect Git and retry with git push.' >&2
+fi
