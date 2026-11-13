@@ -33,7 +33,7 @@ try {
         $Web = Join-Path $CareerOps 'web'
         npm.cmd --prefix $Web ci --no-audit --no-fund
         Assert-Exit 'Dashboard dependency install'
-        npm.cmd --prefix $Web run build
+        node scripts/run.mjs ui --build
         Assert-Exit 'Dashboard build'
     }
     if (-not (Test-Path -LiteralPath (Join-Path $DataRoot 'config/profile.yml'))) {

@@ -4,7 +4,9 @@ Career Ops finds and tracks AI jobs, Codex scores postings and tailors CVs, and 
 
 ## Open the dashboard
 
-With the local server running, open [Career Ops](http://127.0.0.1:3011). Use **Explore** for discovery, **Pipeline** for pending jobs and evaluated applications, **CV** to review your master CV, and **Apply** for assisted form filling. Career Ops can draft cover letters, recruiter messages, and follow-up emails on request. You send any outreach yourself.
+With the local server running, open [Career Ops](http://127.0.0.1:3011). Use **Explore** for discovery, **Pipeline** for pending jobs and evaluated applications, **CV** to review your master CV, and **Apply** for assisted form filling. Open **Events** for the Hermes calendar, Galway filters, and calendar export. Career Ops can draft cover letters, recruiter messages, and follow-up emails on request. You send any outreach yourself.
+
+See the [Career Ops user guide](docs/CAREER_OPS_GUIDE.md) for the dashboard, native modes, and current limitations.
 
 Run these from PowerShell to launch the dashboard or inspect the overnight worker.
 

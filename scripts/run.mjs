@@ -1,27 +1,40 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { loadConfig } from '../src/config.mjs';
 import { openState } from '../src/state.mjs';
 import { makeTelegram } from '../src/telegram.mjs';
 import { runTick } from '../src/worker.mjs';
+import { installDashboardOverlay } from '../src/install-dashboard-overlay.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
 async function main() {
   if (command === 'help') {
-    console.log('Usage: node scripts/run.mjs doctor | ui | status | enqueue <URL> | tick [--scan-only] | gmail-once | eventbrite-once | test-telegram');
+    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | gmail-once | eventbrite-once | test-telegram');
     return;
   }
 
   const config = loadConfig();
   if (command === 'ui') {
-    const child = spawn(process.execPath, ['server.mjs', 'start', '-p', String(config.dashboardPort)], {
-      cwd: join(config.careerOps, 'web'),
+    const web = join(config.careerOps, 'web');
+    const marker = join(web, '.next', 'career-ops-harness-overlay');
+    const installed = join(config.careerOps, '.harness-dashboard-overlay.json');
+    const options = {
+      cwd: web,
       env: { ...process.env, CAREER_OPS_ROOT: config.dataRoot, CAREER_OPS_PORTALS: config.fastPortals,
-        CAREER_OPS_WEB_ALLOWED_HOSTS: '' },
+        CAREER_OPS_HERMES_EVENTS_DIR: dirname(config.eventsInbox), CAREER_OPS_WEB_ALLOWED_HOSTS: '' },
       stdio: 'inherit'
-    });
+    };
+    const changed = await installDashboardOverlay(config.careerOps);
+    const manifest = readFileSync(installed, 'utf8');
+    if (changed || !existsSync(join(web, '.next', 'BUILD_ID')) || !existsSync(marker) || readFileSync(marker, 'utf8') !== manifest) {
+      const build = spawnSync(process.execPath, [join(web, 'node_modules', 'next', 'dist', 'bin', 'next'), 'build'], options);
+      if (build.error || build.status !== 0) throw build.error ?? new Error('Career Ops dashboard build failed');
+      writeFileSync(marker, manifest);
+    }
+    if (argument === '--build') return;
+    const child = spawn(process.execPath, ['server.mjs', 'start', '-p', String(config.dashboardPort)], options);
     child.on('error', error => { console.error(error.message); process.exitCode = 1; });
     child.on('exit', code => { process.exitCode = code ?? 1; });
     return;

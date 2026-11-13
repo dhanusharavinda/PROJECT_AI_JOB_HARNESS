@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { readCalendar, readCalendarExport } from '../overlay/events-data.mjs';
+
+async function fixture(t) {
+  const path = await mkdtemp(join(tmpdir(), 'career-events-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  return path;
+}
+
+test('loads Hermes history and uses the Europe/Dublin day for timed events', async t => {
+  const path = await fixture(t);
+  await writeFile(join(path, 'events.json'), JSON.stringify({
+    events: [
+      { key: 'historical', title: 'Previous event', start: '2025-12-31', status: 'cancelled' },
+      {
+        key: 'galway',
+        title: 'Galway \u2014 Futures',
+        organiser: 'Galway Group',
+        start: '2026-06-10T23:30:00Z',
+        end: '2026-06-11T02:00:00+01:00',
+        city: 'Galway',
+        venue: 'City centre',
+        source_url: 'https://portershed.com/events/',
+        registration_url: 'https://www.eventbrite.ie/e/event-tickets-12345',
+        registration_deadline: '2026-06-09',
+        registration_status: 'closed',
+        cost: 'Free',
+        reason: 'Hiring opportunities \u2014 and networking.',
+        last_checked: '2026-06-03T08:00:00+01:00',
+        internal_record: 'private'
+      },
+      { key: 'unknown-time', title: 'Date only', start: '2026-11-27', status: 'postponed' },
+      { key: 'county-town', title: 'County event', city: 'Athenry', start: '2026-12-03' },
+      { key: 'bad-date', title: 'Invalid calendar day', start: '2026-02-29' },
+      { key: 'bad-time', title: 'Invalid time', start: '2026-11-27T24:00:00Z' },
+      { title: 'Date without timezone', start: '2026-09-13T23:30:00' }
+    ],
+    coverage: {
+      run_at: '2026-06-04T00:00:00+01:00',
+      gradireland: { status: 'ok', checked_at: '2026-06-03T12:30:00+01:00', note: 'Checked \u2014 zero new listings.' },
+      eventbrite_alerts: { status: 'partial', private_message_id: '000', note: 'Empty' },
+      private_service: { status: 'ok' }
+    }
+  }));
+  const result = await readCalendar(path);
+  assert.equal(result.state, 'ready');
+  assert.equal(result.updatedAt, '2026-06-03T23:00:00.000Z');
+  assert.deepEqual(result.events.map(event => [event.id, event.day, event.status]), [
+    ['historical', '2025-12-31', 'cancelled'],
+    ['galway', '2026-06-11', 'listed'],
+    ['unknown-time', '2026-11-27', 'postponed'],
+    ['county-town', '2026-12-03', 'listed']
+  ]);
+  assert.equal(result.events[2].start, '2026-11-27');
+  assert.equal(result.events[2].end, null);
+  assert.equal(result.events[3].isGalway, true);
+  assert.equal(result.events[0].isGalway, false);
+  assert.equal(result.events[1].registrationStatus, 'closed');
+  assert.equal(result.events[1].registrationDeadline, '2026-06-09');
+  assert.equal(result.events[1].lastChecked, '2026-06-03T07:00:00.000Z');
+  assert.equal(result.events[1].registrationUrl, 'https://www.eventbrite.ie/e/event-tickets-12345');
+  assert.equal(result.events[1].title, 'Galway, Futures');
+  assert.equal(result.coverage.gradireland.checkedAt, '2026-06-03T11:30:00.000Z');
+  assert.doesNotMatch(JSON.stringify(result), /internal_record|private_service|private_message_id|\u2014/);
+});
+
+test('omits unsafe event links and distinguishes missing, malformed, and empty history', async t => {
+  const path = await fixture(t);
+  assert.equal((await readCalendar(path)).state, 'missing');
+  await writeFile(join(path, 'events.json'), 'not json');
+  assert.equal((await readCalendar(path)).state, 'unavailable');
+  await writeFile(join(path, 'events.json'), 'null');
+  assert.equal((await readCalendar(path)).state, 'unavailable');
+  await writeFile(join(path, 'events.json'), '{"events":[]}');
+  assert.deepEqual((await readCalendar(path)).events, []);
+  assert.equal((await readCalendar(path)).state, 'ready');
+  const links = [
+    'javascript:alert(0)', 'data:text/html,x', 'http://127.0.0.1:1234/',
+    'http://myapp.localhost/test', 'https://user:pass@portershed.com'
+  ];
+  await writeFile(join(path, 'events.json'), JSON.stringify({
+    events: links.map((link, index) => ({
+      key: String(index), title: 'Career event', start: '2026-11-23', source_url: link, registration_url: link
+    }))
+  }));
+  assert.ok((await readCalendar(path)).events.every(event => !event.sourceUrl && !event.registrationUrl));
+});
+
+test('downloads the existing ICS with safe punctuation and folds by UTF-8 bytes', async t => {
+  const path = await fixture(t);
+  const file = join(path, 'upcoming.ics');
+  assert.equal(await readCalendarExport(path), null);
+  const body = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:example',
+    'SUMMARY:Galway \u2014 Events', 'DESCRIPTION:' + 'é'.repeat(80),
+    'LOCATION:Galway', 'END:VEVENT', 'END:VCALENDAR', ''
+  ].join('\n');
+  await writeFile(file, body);
+  const output = await readCalendarExport(path);
+  assert.doesNotMatch(output, /\u2014/);
+  assert.match(output, /SUMMARY:Galway\\, Events/);
+  assert.match(output, /LOCATION:Galway/);
+  assert.match(output.replace(/\r\n /g, ''), new RegExp('é'.repeat(80)));
+  assert.ok(output.split('\r\n').every(line => Buffer.byteLength(line) <= 75));
+  assert.equal(await readFile(file, 'utf8'), body);
+  await writeFile(file, body.replace('END:VEVENT', 'ATTACH:https://example.com/f\nEND:VEVENT'));
+  assert.equal(await readCalendarExport(path), null);
+  await writeFile(file, body.replace('END:VEVENT', 'BEGIN:VALARM\nACTION:EMAIL\nEND:VALARM\nEND:VEVENT'));
+  assert.equal(await readCalendarExport(path), null);
+});
