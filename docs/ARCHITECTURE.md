@@ -51,6 +51,7 @@ flowchart LR
 | [`scripts/run.mjs`](../scripts/run.mjs) and [`scripts/hermes-cron.py`](../scripts/hermes-cron.py) | Run commands, start the dashboard, and manage the Hermes schedule. |
 | [`src/worker.mjs`](../src/worker.mjs) and [`src/state.mjs`](../src/state.mjs) | Coordinate scans, priority work, retry timing, and delivery state. |
 | [`src/career-ops.mjs`](../src/career-ops.mjs) | Reuse the upstream scanner, saved-alert importer, evaluation and tracker helpers, and CV renderer. |
+| [`src/gmail.mjs`](../src/gmail.mjs) | Use read-only Codex Gmail calls for LinkedIn alerts and Eventbrite announcements. Write only sanitised intake and source coverage receipts. |
 | [`src/telegram.mjs`](../src/telegram.mjs) and [`scripts/hermes-telegram.py`](../scripts/hermes-telegram.py) | Send messages and PDFs via the existing Hermes Telegram account. The destination comes from the configured private Telegram home. |
 | `private/career-ops-data/` | Holds the master CV and profile, pipeline, tracker, reports, tailored output, and saved LinkedIn alerts. The UI and worker share this directory. |
 | `private/harness-state/` | Holds the SQLite queue, discovery timestamps, and delivery records. Career Ops remains the place to update application statuses. |

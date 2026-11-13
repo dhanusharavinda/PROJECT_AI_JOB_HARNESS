@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -115,9 +116,14 @@ async def native_pdf_send(request):
     if not platform or not platform.enabled or not platform.token:
         raise ValueError('The Hermes Telegram bot is unavailable.')
     proxy = resolve_proxy_url('TELEGRAM_PROXY', target_hosts=['api.telegram.org'])
+    # WSL's interface can advertise 1500 while Telegram is reachable at a
+    # smaller path MTU. Clamp only this direct upload socket's TCP segments.
+    # A configured proxy owns the upstream path and should keep its defaults.
+    options = [(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1200)] if not proxy and hasattr(socket, 'TCP_MAXSEG') else None
     transport = HTTPXRequest(
         proxy=proxy, connect_timeout=10, pool_timeout=8,
         read_timeout=60, write_timeout=60, media_write_timeout=60,
+        socket_options=options,
     )
     try:
         bot = Bot(token=platform.token, request=transport)
