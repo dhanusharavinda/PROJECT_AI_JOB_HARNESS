@@ -1,0 +1,23 @@
+{
+  "careerOps": "private/career-ops",
+  "dataRoot": "private/career-ops-data",
+  "stateDir": "private/harness-state",
+  "fastPortals": "config/ireland-watchlist.yml",
+  "eventsInbox": "private/events/inbox",
+  "minScore": 4,
+  "broadEveryMinutes": 360,
+  "broadMaxMinutes": 2,
+  "jobsPerTick": 2,
+  "maxAttempts": 5,
+  "dashboardPort": 3011,
+  "gmail": {
+    "enabled": false,
+    "eventbriteEnabled": false,
+    "intervalMinutes": 30
+  },
+  "telegram": {
+    "wslDistribution": "Ubuntu-24.04",
+    "wslUser": "root",
+    "hermesPath": "/root/.local/bin/hermes"
+  }
+}

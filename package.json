@@ -1,0 +1,14 @@
+{
+  "name": "ireland-ai-job-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "doctor": "node scripts/run.mjs doctor",
+    "tick": "node scripts/run.mjs tick",
+    "status": "node scripts/run.mjs status",
+    "ui": "node scripts/run.mjs ui",
+    "test": "node --test test/*.test.mjs"
+  }
+}

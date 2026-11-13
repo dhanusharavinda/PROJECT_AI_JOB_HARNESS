@@ -1,0 +1,76 @@
+# Ireland AI Job Harness
+
+Career Ops finds and tracks AI jobs, Codex scores postings and tailors CVs, and Hermes runs the search and sends private Telegram updates. You review every application and submit it yourself.
+
+## Open the dashboard
+
+With the local server running, open [Career Ops](http://127.0.0.1:3011). Use **Explore** for discovery, **Pipeline** for pending jobs and evaluated applications, **CV** to review your master CV, and **Apply** for assisted form filling. Career Ops can draft cover letters, recruiter messages, and follow-up emails on request. You send any outreach yourself.
+
+Run these from PowerShell to launch the dashboard or inspect the overnight worker.
+
+```powershell
+Set-Location C:\SecondBrain\PROJECTS\PROJECT_AI_JOB_HARNESS
+npm.cmd run ui
+# Use a second PowerShell window for these checks.
+npm.cmd run doctor
+npm.cmd run status
+./scripts/hermes.ps1 status
+./scripts/events.ps1 status
+```
+
+## From posting to Telegram
+
+1. Every five minutes, Hermes calls the existing Career Ops employer scanner and imports any saved LinkedIn alert files. The priority watchlist revalidates the employer responses each time. A broader Ireland-filtered sweep runs every six hours by default and saves a resume checkpoint when it reaches its time budget.
+2. Career Ops records new jobs. The first scan establishes a silent baseline so older postings are available in the dashboard without flooding Telegram. The worker avoids duplicates when a LinkedIn alert can be matched to a direct employer posting.
+3. Codex evaluates a live job description against the private master CV. For a verified Ireland-eligible match with at least **4/5** and an apply verdict, Hermes sends the employer link. Unclear locations, unreadable descriptions, and ambiguous LinkedIn matches are available for manual review.
+4. Career Ops tailors and renders an A4 CV, checks claims against the source material, and saves the PDF and report. Hermes sends the verified PDF with the direct application link. Select the job in **Pipeline** to read the assessment or tailor a cover letter. Review the CV and submit on the employer site.
+
+The worker runs with the dashboard and Codex desktop closed, provided Windows, WSL, Hermes and the network are available. The normal scan wait is up to five minutes after a watched board exposes the role, plus the time to check and score it. CV generation adds another step. LinkedIn controls its own email cadence. Some postings appear first on employer boards, and coverage varies by source.
+
+## Setup from a fresh checkout
+
+Requirements are Windows with Node.js 22.18 or later, Git, a signed-in Codex CLI, and an existing Hermes WSL gateway with a private Telegram recipient in its allowlist. The default distribution is Ubuntu-24.04. Desktop Python 3 runs the bridge tests. Runtime uses WSL Python. Internet access is required for live sources, the model, and Telegram.
+
+```powershell
+./scripts/setup.ps1
+codex login status
+npm.cmd run doctor
+npm.cmd test
+```
+
+Setup installs a pinned Career Ops checkout, Playwright Chromium, and the dashboard. Add a factual master CV at `private/career-ops-data/cv.md`. The upstream profile example is copied to `private/career-ops-data/config/profile.example.yml` when needed. Copy it to `profile.yml` and replace the example details with your own verified information. For Ireland, set the output language to English and include work authorisation only if documented. The CV and profile in this installation were seeded from the local two-page AI Engineer CV. Review them in **CV** before reusing any tailored PDF.
+
+```powershell
+# Confirm detection and baseline without calling Codex or delivering jobs.
+node scripts/run.mjs tick --scan-only
+# Optional private Telegram text test.
+node scripts/run.mjs test-telegram
+# Install and start the five-minute schedule.
+./scripts/hermes.ps1 install
+./scripts/hermes.ps1 start
+./scripts/hermes.ps1 status
+```
+
+Use `./scripts/hermes.ps1 run` to queue an immediate run, `stop` to pause, or `uninstall` to remove the schedule. Uninstall keeps your CV, tracker and delivery history. To explicitly evaluate one existing role, run `node scripts/run.mjs enqueue "<employer job URL>"`, then wait for the next tick or call `npm.cmd run tick`. A strong match can send a real alert and CV.
+
+## Sources, events and settings
+
+- **Priority employers.** Edit [the Ireland watchlist](config/ireland-watchlist.yml) to add supported public careers boards and refine titles or locations. The watchlist includes Applied AI, ML, LLM, MLOps, AI platform and forward-deployed engineering roles where the employer lists Ireland. Manually review roles that say only EMEA or Remote and do not specify where you can work.
+- **LinkedIn.** The optional read-only Gmail bridge checks your connected mailbox for LinkedIn job alert emails every 30 minutes. It uses your existing Codex Gmail connection, searches only for the configured alert sender pattern, and uses no inference. You can also save an alert manually or use Dots on an eligible account. A LinkedIn email only becomes an automatic CV candidate when the worker can verify the matching employer posting. See [the LinkedIn and events guide](docs/EVENTS_AND_LINKEDIN.md).
+- **Irish events.** At 08:30 Dublin time, the separate Hermes digest checks both GradIreland and Eventbrite alerts and independently verifies Eventbrite registration leads on organiser pages. It gives Galway city and county their own section and tracks when a required source could not be checked. It keeps upcoming and past entries in a private event history and writes an ICS file for precisely timed events. The guide shows calendar options and how to follow more organisers.
+- **Configuration.** Defaults live in [harness.example.json](config/harness.example.json). Copy it to `private/harness.json` to set a different port, threshold, batch size, path or broad-scan cadence. Relative paths are resolved from the project directory. Run status after each change. Keep the Windows account that signed in to Codex as the account running the schedule.
+- **Model usage.** Discovery and email import do not use inference. Evaluation and CV tailoring use your Codex access. The optional events task uses the model already configured in Hermes. DeepSeek Harness is outside the runtime. A DeepSeek API comparison can be done separately through Career Ops' existing OpenAI-compatible scripts.
+
+## Inspect and recover
+
+| Symptom | What to check |
+|---|---|
+| Dashboard will not open | Run `npm.cmd run ui` and confirm the port. The dashboard uses loopback only. |
+| Jobs are missing | Check the watchlist and `npm.cmd run status`. An unreachable board, broad timeout or dataset error is recorded in the scan summary. |
+| Job appears with no PDF | Check Pipeline and worker status for `baseline`, `review`, `skip`, or `failed`. A strong fit needs a readable job description and a valid PDF. Use `enqueue` to retry a reviewed or failed URL after fixing the cause. |
+| Telegram is quiet | A normal empty or baseline scan is silent. Check the five-minute job status, the private destination with `doctor`, and the optional text test. |
+| Telegram link arrived but PDF did not | Check Career Ops output and worker status. A failed upload can retry without rerunning the model if its PDF exists. If Telegram accepted a send just before a timeout, a retry can result in a duplicate. |
+| Nothing arrived overnight | Verify Windows stayed awake and WSL and Hermes stayed running. A missed poll resumes after the service returns. |
+| Worker says `spawn codex ENOENT` | In PowerShell locate it with `(Get-Command codex.exe).Source` and set `codex` to that absolute executable path in `private/harness.json`. Update it if a Codex desktop upgrade changes its install path. |
+
+Canonical CV, reports, tracker and PDFs live in `private/career-ops-data`. Delivery state lives in `private/harness-state/state.sqlite`. Event history lives in `private/events`. These directories are ignored by Git. Back them up privately. Keep credentials in the existing Codex and Hermes installations. [Architecture and file ownership](docs/ARCHITECTURE.md) explains which component owns each step.

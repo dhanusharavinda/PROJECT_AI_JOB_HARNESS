@@ -1,0 +1,121 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { loadConfig } from '../src/config.mjs';
+import { openState } from '../src/state.mjs';
+import { makeTelegram } from '../src/telegram.mjs';
+import { runTick } from '../src/worker.mjs';
+
+const [command = 'help', argument] = process.argv.slice(2);
+
+async function main() {
+  if (command === 'help') {
+    console.log('Usage: node scripts/run.mjs doctor | ui | status | enqueue <URL> | tick [--scan-only] | gmail-once | eventbrite-once | test-telegram');
+    return;
+  }
+
+  const config = loadConfig();
+  if (command === 'ui') {
+    const child = spawn(process.execPath, ['server.mjs', 'start', '-p', String(config.dashboardPort)], {
+      cwd: join(config.careerOps, 'web'),
+      env: { ...process.env, CAREER_OPS_ROOT: config.dataRoot, CAREER_OPS_PORTALS: config.fastPortals,
+        CAREER_OPS_WEB_ALLOWED_HOSTS: '' },
+      stdio: 'inherit'
+    });
+    child.on('error', error => { console.error(error.message); process.exitCode = 1; });
+    child.on('exit', code => { process.exitCode = code ?? 1; });
+    return;
+  }
+
+  const telegram = makeTelegram(config);
+  const loadGmail = async () => (await import('../src/gmail.mjs')).makeGmail(config);
+  if (command === 'doctor') {
+    const checks = [];
+    for (const [label, location] of [
+      ['Career Ops scanner', join(config.careerOps, 'scan.mjs')],
+      ['Career Ops dependencies', join(config.careerOps, 'node_modules', 'playwright')],
+      ['Career Ops dashboard', join(config.careerOps, 'web', '.next', 'BUILD_ID')],
+      ['Career Ops watchlist', config.fastPortals],
+      ['Private CV', join(config.dataRoot, 'cv.md')],
+      ['Private profile', join(config.dataRoot, 'config', 'profile.yml')]
+    ]) checks.push([label, existsSync(location) ? 'ok' : 'missing']);
+    const login = spawnSync(config.codex || 'codex', ['login', 'status'], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+    checks.push(['Codex authentication', login.status === 0 ? 'ok' : 'unavailable']);
+    try {
+      await telegram.check();
+      checks.push(['Hermes private Telegram destination', 'ok']);
+    } catch (error) {
+      checks.push(['Hermes private Telegram destination', error.message]);
+    }
+    for (const [label, outcome] of checks) console.log(`${label}: ${outcome}`);
+    if (checks.some(([, outcome]) => outcome !== 'ok')) process.exitCode = 1;
+    return;
+  }
+
+  if (command === 'test-telegram') {
+    await telegram.sendText('Career Ops job alerts are connected. This is a delivery test.');
+    console.log('Telegram acknowledged the test message.');
+    return;
+  }
+
+  const state = openState(config.stateDir);
+  try {
+    if (command === 'gmail-once' || command === 'eventbrite-once') {
+      const eventbrite = command === 'eventbrite-once';
+      if (!(eventbrite ? config.gmail.eventbriteEnabled : config.gmail.enabled)) {
+        throw new Error('Enable the relevant Gmail source in private/harness.json first');
+      }
+      if (!state.acquire('tick')) throw new Error('The worker is running. Retry after the current tick');
+      try {
+        const gmail = await loadGmail();
+        const receipt = eventbrite ? await gmail.collectEventbrite() : await gmail.collectAlerts();
+        state.set(eventbrite ? 'last_eventbrite_attempt' : 'last_gmail_attempt', Date.now());
+        console.log(JSON.stringify(receipt));
+        if (receipt.problems.length) process.exitCode = 1;
+      } finally {
+        state.release('tick');
+      }
+      return;
+    }
+    if (command === 'status') {
+      const timestamp = key => state.get(key) ? new Date(Number(state.get(key))).toISOString() : null;
+      console.log(JSON.stringify({
+        lastTick: timestamp('last_tick'),
+        fastBaseline: timestamp('fast_baseline'),
+        broadBaseline: timestamp('broad_baseline'),
+        lastBroadAttempt: timestamp('last_broad_attempt'),
+        lastGmailAttempt: timestamp('last_gmail_attempt'),
+        lastEventbriteAttempt: timestamp('last_eventbrite_attempt'),
+        counts: state.count(),
+        lastSummary: JSON.parse(state.get('last_summary') ?? 'null'),
+        recent: state.recent()
+      }, null, 2));
+      return;
+    }
+    if (command === 'enqueue') {
+      state.enqueue({ url: argument });
+      console.log('Job queued for the next tick.');
+      return;
+    }
+    if (command !== 'tick' || (argument && argument !== '--scan-only')) {
+      throw new Error('Unknown command. Run node scripts/run.mjs help');
+    }
+    for (const path of [join(config.dataRoot, 'cv.md'), join(config.dataRoot, 'config', 'profile.yml')]) {
+      if (argument !== '--scan-only' && !readFileSync(path, 'utf8').trim()) throw new Error(`Empty input: ${path}`);
+    }
+    const { makeCareerOps } = await import('../src/career-ops.mjs');
+    const gmail = (config.gmail.enabled || config.gmail.eventbriteEnabled) && argument !== '--scan-only' ? await loadGmail() : undefined;
+    const summary = await runTick({ config, state, careerOps: makeCareerOps(config), telegram, gmail, scanOnly: argument === '--scan-only' });
+    console.log(JSON.stringify(summary));
+    if (summary.problems.length) process.exitCode = 1;
+  } finally {
+    state.close();
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}

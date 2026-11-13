@@ -1,0 +1,65 @@
+title_filter:
+  positive:
+    - AI Engineer
+    - AI Developer
+    - Applied AI
+    - AI Infrastructure
+    - AI Platform
+    - AI Research
+    - AI Models
+    - Artificial Intelligence
+    - Machine Learning
+    - ML Engineer
+    - ML Science
+    - ML Platform
+    - MLOps
+    - LLM
+    - Generative AI
+    - AI Agent
+    - Product Engineer, AI
+    - Forward Deployed Engineer
+    - Forward Deployed Data Scientist
+location_filter:
+  strict: true
+  remote_title_fallback: false
+  allow:
+    - Ireland
+    - Dublin
+    - Cork
+    - Galway
+    - Limerick
+    - Waterford
+    - Kilkenny
+    - Sligo
+    - Donegal
+    - Athlone
+scan_history:
+  dedup_include_location: true
+tracked_companies:
+  - name: Intercom
+    careers_url: https://job-boards.greenhouse.io/intercom
+    enabled: true
+  - name: Stripe
+    careers_url: https://job-boards.greenhouse.io/stripe
+    enabled: true
+  - name: Tines
+    careers_url: https://job-boards.greenhouse.io/tines
+    enabled: true
+  - name: MongoDB
+    careers_url: https://job-boards.greenhouse.io/mongodb
+    enabled: true
+  - name: Elastic
+    careers_url: https://job-boards.greenhouse.io/elastic
+    enabled: true
+  - name: Toast
+    careers_url: https://job-boards.greenhouse.io/toast
+    enabled: true
+  - name: Datadog
+    careers_url: https://job-boards.greenhouse.io/datadog
+    enabled: true
+  - name: Contentful
+    careers_url: https://job-boards.greenhouse.io/contentful
+    enabled: true
+  - name: Workato
+    careers_url: https://job-boards.greenhouse.io/workato
+    enabled: true
