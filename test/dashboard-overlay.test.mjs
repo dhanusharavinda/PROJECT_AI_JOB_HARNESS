@@ -28,6 +28,36 @@ const layout = [
   '',
 ].join('\n');
 
+const explorePortals = [
+  'export function seedExploreFilters() {',
+  '  const portals = loadYaml(path.join(careerOpsRoot(), "portals.yml"));',
+  '  if (portals) {',
+  '    const tf = portals.title_filter;',
+  '  }',
+  '}',
+].join('\r\n');
+
+const exploreView = [
+  '            <DegradedCard',
+  '              onRetry={() => void discover()}',
+  '              companiesScanned={companiesScanned}',
+  '            />',
+  'function DegradedCard({',
+  '  onRetry,',
+  '  companiesScanned,',
+  '}: {',
+  '  onRetry: () => void;',
+  '  companiesScanned: number;',
+  '}) {',
+  '    body = `The scan is capped, so it only searched ${companiesScanned.toLocaleString()}${companiesAvailable > companiesScanned ? ` of ${companiesAvailable.toLocaleString()}` : ""} companies \u2014 not the whole network. Raise scan depth (Refine search) or narrow your roles, then re-cast to look deeper.`;',
+  '      <p className="mx-auto mt-1 max-w-md text-[13px] text-muted">{body}</p>',
+  '      <button onClick={onRetry} className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-brand-soft px-3 py-1.5 text-sm font-medium text-brand-text">',
+  '        <RotateCcw className="size-4" /> Retry the scan',
+  '      </button>',
+  '}',
+  '<FailedCard onRetry={() => void discover()} />',
+].join('\n');
+
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'dashboard-overlay-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -39,16 +69,20 @@ async function setup(t) {
   const navPath = join(checkout, relativeBase, 'lib', 'nav-items.ts');
   const layoutPath = join(checkout, relativeBase, 'app', 'layout.tsx');
   const eventsPath = join(checkout, relativeBase, 'lib', 'hermes-events.mjs');
+  const explorePortalsPath = join(checkout, relativeBase, 'lib', 'core', 'portals.ts');
+  const exploreViewPath = join(checkout, relativeBase, 'components', 'explore', 'explorer-view.tsx');
   for (const [path, contents] of [
     [navPath, nav],
     [layoutPath, layout],
+    [explorePortalsPath, explorePortals],
+    [exploreViewPath, exploreView],
     [join(overlayDir, 'events-data.mjs'), 'export const version = 1;\n'],
     [overlayPage, 'export default function Page() { return null; }\n'],
   ]) {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, contents);
   }
-  return { overlayDir, checkout, overlayPage, installedPage, navPath, layoutPath, eventsPath };
+  return { overlayDir, checkout, overlayPage, installedPage, navPath, layoutPath, eventsPath, explorePortalsPath, exploreViewPath };
 }
 
 test('dashboard overlay adds Events and preserves original navigation, layout and line endings', async t => {
@@ -86,4 +120,20 @@ test('dashboard overlay validates both anchors before writing any files', async 
   await assert.rejects(installDashboardOverlay(paths.checkout, paths), /unique upstream anchor in app\/layout\.tsx/);
   assert.equal(await readFile(paths.navPath, 'utf8'), nav);
   await assert.rejects(readFile(paths.installedPage, 'utf8'), { code: 'ENOENT' });
+});
+
+test('Explore uses the configured Ireland watchlist and only increases depth for capped searches', async t => {
+  const paths = await setup(t);
+  assert.equal(await installDashboardOverlay(paths.checkout, paths), true);
+  const portals = await readFile(paths.explorePortalsPath, 'utf8');
+  const view = await readFile(paths.exploreViewPath, 'utf8');
+  assert.match(portals, /CAREER_OPS_PORTALS\?\.trim\(\);\r\n/);
+  assert.match(portals, /loadYaml\(configuredPortals \|\| path\.join\(careerOpsRoot\(\), "portals.yml"\)\)/);
+  assert.match(portals, /if \(configuredPortals\) filters\.sinceDays = 14;/);
+  assert.match(view, /companiesScanned > 0 && capHit && filters\.limitPerAts < 500/);
+  assert.match(view, /Math\.min\(500, Math\.max\(300, 2 \* filters\.limitPerAts\)\)/);
+  assert.match(view, /"Search deeper" : "Search another sample" : "Retry the scan"/);
+  assert.match(view, /href="\/pipeline".*See Ireland watchlist results/);
+  assert.match(view, /<FailedCard onRetry=\{\(\) => void discover\(\)\} \/>/);
+  assert.equal(await installDashboardOverlay(paths.checkout, paths), false);
 });

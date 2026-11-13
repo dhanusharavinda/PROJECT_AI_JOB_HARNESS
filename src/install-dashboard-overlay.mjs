@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 const defaultOverlayDir = fileURLToPath(new URL('../overlay/', import.meta.url));
 const receiptName = '.harness-dashboard-overlay.json';
 const dash = '\u2014';
+const explorePortalsPath = 'lib/core/portals.ts';
+const exploreViewPath = 'components/explore/explorer-view.tsx';
 
 async function readOptional(path) {
   try {
@@ -36,6 +38,74 @@ function replaceAnchor(source, before, after, path) {
   return source.replace(before, after);
 }
 
+function installExploreDefaults(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  return replaceAnchor(source,
+    ['  const portals = loadYaml(path.join(careerOpsRoot(), "portals.yml"));', '  if (portals) {'].join(newline),
+    [
+      '  const configuredPortals = process.env.CAREER_OPS_PORTALS?.trim();',
+      '  const portals = loadYaml(configuredPortals || path.join(careerOpsRoot(), "portals.yml"));',
+      '  if (portals) {',
+      '    if (configuredPortals) filters.sinceDays = 14;',
+    ].join(newline),
+    explorePortalsPath,
+  );
+}
+
+function installExploreActions(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  return [
+    [
+      ['            <DegradedCard', '              onRetry={() => void discover()}'],
+      [
+        '            <DegradedCard',
+        '              limitPerAts={filters.limitPerAts}',
+        '              onRetry={() => {',
+        '                if (companiesScanned > 0 && capHit && filters.limitPerAts < 500) {',
+        '                  setFilters({ ...filters, limitPerAts: Math.min(500, Math.max(300, 2 * filters.limitPerAts)) });',
+        '                }',
+        '                void discover();',
+        '              }}',
+      ],
+    ],
+    [
+      ['function DegradedCard({', '  onRetry,', '  companiesScanned,'],
+      ['function DegradedCard({', '  onRetry,', '  limitPerAts,', '  companiesScanned,'],
+    ],
+    [
+      ['  onRetry: () => void;', '  companiesScanned: number;'],
+      ['  onRetry: () => void;', '  limitPerAts: number;', '  companiesScanned: number;'],
+    ],
+    [
+      [
+        `    body = \`The scan is capped, so it only searched \${companiesScanned.toLocaleString()}\${companiesAvailable > companiesScanned ? \` of \${companiesAvailable.toLocaleString()}\` : ""} companies ${dash} not the whole network. Raise scan depth (Refine search) or narrow your roles, then re-cast to look deeper.\`;`,
+      ],
+      [
+        '    body = `This scan checked a sample of ${companiesScanned.toLocaleString()}${companiesAvailable > companiesScanned ? ` of ${companiesAvailable.toLocaleString()}` : ""} companies. A wider or different sample may find matches.`;',
+      ],
+    ],
+    [
+      [
+        '      <p className="mx-auto mt-1 max-w-md text-[13px] text-muted">{body}</p>',
+        '      <button onClick={onRetry} className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-brand-soft px-3 py-1.5 text-sm font-medium text-brand-text">',
+        '        <RotateCcw className="size-4" /> Retry the scan',
+        '      </button>',
+      ],
+      [
+        '      <p className="mx-auto mt-1 max-w-md text-[13px] text-muted">{body}</p>',
+        '      <div className="mt-3 flex flex-wrap items-center justify-center gap-3">',
+        '        <button onClick={onRetry} className="inline-flex items-center gap-1.5 rounded-md bg-brand-soft px-3 py-1.5 text-sm font-medium text-brand-text">',
+        '          <RotateCcw className="size-4" /> {companiesScanned > 0 && capHit ? limitPerAts < 500 ? "Search deeper" : "Search another sample" : "Retry the scan"}',
+        '        </button>',
+        '        {companiesScanned > 0 && capHit && (',
+        '          <Link href="/pipeline" className="text-sm font-medium text-brand-text hover:underline">See Ireland watchlist results</Link>',
+        '        )}',
+        '      </div>',
+      ],
+    ],
+  ].reduce((text, [before, after]) => replaceAnchor(text, before.join(newline), after.join(newline), exploreViewPath), source);
+}
+
 function hash(text) {
   return createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex');
 }
@@ -64,7 +134,7 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
   const source = join(overlayDir, 'web');
   const owned = new Map([['lib/hermes-events.mjs', await readFile(join(overlayDir, 'events-data.mjs'), 'utf8')]]);
   for (const name of (await filesUnder(source)).sort()) {
-    if (owned.has(name) || name === 'lib/nav-items.ts' || name === 'app/layout.tsx') {
+    if (owned.has(name) || ['lib/nav-items.ts', 'app/layout.tsx', explorePortalsPath, exploreViewPath].includes(name)) {
       throw new Error(`Dashboard overlay conflicts with a managed path: ${name}`);
     }
     owned.set(name, await readFile(join(source, name), 'utf8'));
@@ -120,9 +190,19 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
 
   if (nav !== changedNav) pendingWrites.set(join(src, navPath), changedNav);
   if (layout !== changedLayout) pendingWrites.set(join(src, layoutPath), changedLayout);
+  for (const [name, transform] of [[explorePortalsPath, installExploreDefaults], [exploreViewPath, installExploreActions]]) {
+    const path = join(src, name);
+    const before = await readFile(path, 'utf8');
+    const after = transform(before);
+    if (before !== after) pendingWrites.set(path, after);
+  }
   for (const [path, contents] of pendingWrites) await atomicWrite(path, contents);
 
-  const receipt = JSON.stringify({ version: 1, files: Object.fromEntries([...owned].map(([name, text]) => [name, hash(text)])) }) + '\n';
+  const receipt = JSON.stringify({
+    version: 1,
+    anchors: hash(installExploreDefaults.toString() + installExploreActions.toString()),
+    files: Object.fromEntries([...owned].map(([name, text]) => [name, hash(text)])),
+  }) + '\n';
   if (receipt !== previousReceipt) await atomicWrite(receiptPath, receipt);
   return pendingWrites.size > 0;
 }

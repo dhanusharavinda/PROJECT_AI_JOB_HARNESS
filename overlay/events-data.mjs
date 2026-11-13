@@ -14,8 +14,9 @@ const dublinDate = new Intl.DateTimeFormat('en-IE', {
 });
 const coverageKeys = ['gradireland', 'eventbrite_alerts', 'eventbrite_public_discovery', 'galway'];
 const eventStatuses = new Set(['listed', 'cancelled', 'postponed', 'excluded']);
-const bookingStatuses = new Set(['open', 'waitlist', 'closed', 'unknown']);
+const bookingStatuses = new Set(['open', 'waitlist', 'closed', 'sold_out', 'unknown']);
 const galwayLocations = /\b(galway|gaillimh|tuam|oranmore|athenry|ballinasloe|clifden|loughrea|gort|oughterard|spiddal|salthill|moycullen|connemara|headford|mountbellew|portumna|kinvara|carraroe|roundstone|letterfrack|inishmore|inis m[oó]r|aran islands)\b/i;
+const hackathonTerms = /\bhack(?:[ -]?a[ -]?thons?|ethons?|[ -]+(?:days?|nights?|weekends?))\b/i;
 
 function plainText(value, max = 240) {
   if (typeof value !== 'string') return null;
@@ -61,6 +62,7 @@ function normalizeEvent(raw) {
   const registrationUrl = publicLink(raw.registration_url);
   const city = plainText(raw.city);
   const venue = plainText(raw.venue ?? raw.location);
+  const availability = plainText(raw.registration_status, 32)?.toLowerCase().replace(/[ -]+/g, '_');
   const id = plainText(raw.key) || createHash('sha256')
     .update(JSON.stringify([title, start.value, sourceUrl, registrationUrl])).digest('hex').slice(0, 24);
   return {
@@ -73,10 +75,11 @@ function normalizeEvent(raw) {
     city,
     venue,
     isGalway: galwayLocations.test([city, venue, plainText(raw.county)].filter(Boolean).join(' ')),
+    isHackathon: [raw.kind, raw.category, title].some(value => typeof value === 'string' && hackathonTerms.test(value)),
     sourceUrl,
     registrationUrl,
     registrationDeadline: dateValue(raw.registration_deadline)?.value ?? null,
-    registrationStatus: bookingStatuses.has(raw.registration_status) ? raw.registration_status : 'unknown',
+    registrationStatus: bookingStatuses.has(availability) ? availability : 'unknown',
     status: eventStatuses.has(raw.status) ? raw.status : 'listed',
     cost: plainText(raw.cost),
     reason: plainText(raw.reason, 800),
@@ -157,16 +160,97 @@ function foldCalendarLine(line) {
   return result;
 }
 
-export async function readCalendarExport(eventsDir) {
+const ticketLabels = {
+  open: 'Registration open',
+  waitlist: 'Waitlist',
+  closed: 'Registration closed',
+  sold_out: 'Sold out',
+  unknown: 'Registration unconfirmed'
+};
+
+function calendarText(value) {
+  return value.replaceAll('\\', '\\\\').replaceAll(',', '\\,').replaceAll(';', '\\;').replaceAll('\n', '\\n');
+}
+
+function calendarTime(value) {
+  return new Date(value).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function calendarEventLines(event, stamp) {
+  const key = /^[a-z0-9][a-z0-9._-]{0,119}$/i.test(event.id)
+    ? event.id
+    : createHash('sha256').update(event.id).digest('hex').slice(0, 24);
+  const tickets = ticketLabels[event.registrationStatus];
+  const listing = event.registrationUrl || event.sourceUrl;
+  const title = [
+    event.isHackathon ? 'Hackathon: ' : '',
+    event.title,
+    ['sold_out', 'closed', 'waitlist'].includes(event.registrationStatus) ? ` (${tickets})` : ''
+  ].join('');
+  const description = [
+    tickets,
+    event.organiser && `Organiser: ${event.organiser}`,
+    event.cost && `Cost: ${event.cost}`,
+    event.reason,
+    listing && `Listing: ${listing}`
+  ].filter(Boolean).join('\n');
+  const location = [...new Set([event.venue, event.city].filter(Boolean))].join(', ');
+  return [
+    'BEGIN:VEVENT',
+    `UID:${key}@ai-job-harness.events`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART:${calendarTime(event.start)}`,
+    `DTEND:${calendarTime(event.end)}`,
+    `SUMMARY:${calendarText(title)}`,
+    `DESCRIPTION:${calendarText(description)}`,
+    ...(location ? [`LOCATION:${calendarText(location)}`] : []),
+    ...(listing ? [`URL:${listing}`] : []),
+    ...(event.isHackathon ? ['CATEGORIES:Hackathon'] : []),
+    'END:VEVENT'
+  ];
+}
+
+function calendarBody(lines) {
+  return lines.map(foldCalendarLine).join('\r\n') + '\r\n';
+}
+
+async function readLegacyCalendar(eventsDir) {
   try {
     const snapshot = await readSnapshot(join(eventsDir, 'upcoming.ics'));
     const body = snapshot.body.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '').replace(/[ \t]*\u2014[ \t]*/g, '\\, ').trim();
     if (!body.startsWith('BEGIN:VCALENDAR\n') || !body.endsWith('\nEND:VCALENDAR') ||
         !/^VERSION:2\.0$/m.test(body) || /[\u0000-\u0009\u000b-\u001f\u007f]/.test(body)) return null;
     const lines = body.split('\n');
-    if (lines.some(line => /^(ATTACH|IMAGE|X-ALT-DESC|STRUCTURED-DATA)[;:]/i.test(line) || /^BEGIN:VALARM$/i.test(line))) return null;
-    return lines.map(foldCalendarLine).join('\r\n') + '\r\n';
+    if (lines.some(line => /^(ATTACH|IMAGE|X-ALT-DESC|STRUCTURED-DATA|METHOD|ATTENDEE|ORGANIZER)[;:]/i.test(line)
+      || /^BEGIN:VALARM$/i.test(line)
+      || (/^URL:/i.test(line) && !publicLink(line.slice(4))))) return null;
+    return calendarBody(lines);
   } catch {
     return null;
   }
+}
+
+export async function readCalendarExport(eventsDir, { now = new Date() } = {}) {
+  const calendar = await readCalendar(eventsDir);
+  if (calendar.state === 'missing') return readLegacyCalendar(eventsDir);
+  if (calendar.state !== 'ready') return null;
+  const today = dateValue(now.toISOString()).day;
+  const stamp = calendarTime(calendar.updatedAt || now);
+  const events = calendar.events.filter(event =>
+    event.status === 'listed'
+    && timedPattern.test(event.start)
+    && timedPattern.test(event.end)
+    && event.end > event.start
+    && dateValue(event.end).day >= today
+  );
+  if (!events.length) return null;
+  return calendarBody([
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Career Ops//Hermes Events//EN',
+    'CALSCALE:GREGORIAN',
+    'X-WR-CALNAME:Career Ops events',
+    ...events.flatMap(event => calendarEventLines(event, stamp)),
+    'END:VCALENDAR'
+  ]);
 }

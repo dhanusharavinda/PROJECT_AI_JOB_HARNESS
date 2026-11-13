@@ -33,8 +33,8 @@ test('loads Hermes history and uses the Europe/Dublin day for timed events', asy
         last_checked: '2026-06-03T08:00:00+01:00',
         internal_record: 'private'
       },
-      { key: 'unknown-time', title: 'Date only', start: '2026-11-27', status: 'postponed' },
-      { key: 'county-town', title: 'County event', city: 'Athenry', start: '2026-12-03' },
+      { key: 'unknown-time', title: 'Date only', start: '2026-11-27', status: 'postponed', category: 'Hackathon' },
+      { key: 'county-town', title: 'County event', city: 'Athenry', start: '2026-12-03', registration_status: 'sold-out' },
       { key: 'bad-date', title: 'Invalid calendar day', start: '2026-02-29' },
       { key: 'bad-time', title: 'Invalid time', start: '2026-11-27T24:00:00Z' },
       { title: 'Date without timezone', start: '2026-09-13T23:30:00' }
@@ -59,6 +59,9 @@ test('loads Hermes history and uses the Europe/Dublin day for timed events', asy
   assert.equal(result.events[2].end, null);
   assert.equal(result.events[3].isGalway, true);
   assert.equal(result.events[0].isGalway, false);
+  assert.equal(result.events[0].isHackathon, false);
+  assert.equal(result.events[2].isHackathon, true);
+  assert.equal(result.events[3].registrationStatus, 'sold_out');
   assert.equal(result.events[1].registrationStatus, 'closed');
   assert.equal(result.events[1].registrationDeadline, '2026-06-09');
   assert.equal(result.events[1].lastChecked, '2026-06-03T07:00:00.000Z');
@@ -90,7 +93,7 @@ test('omits unsafe event links and distinguishes missing, malformed, and empty h
   assert.ok((await readCalendar(path)).events.every(event => !event.sourceUrl && !event.registrationUrl));
 });
 
-test('downloads the existing ICS with safe punctuation and folds by UTF-8 bytes', async t => {
+test('uses safe legacy ICS only when event history is missing', async t => {
   const path = await fixture(t);
   const file = join(path, 'upcoming.ics');
   assert.equal(await readCalendarExport(path), null);
@@ -111,4 +114,38 @@ test('downloads the existing ICS with safe punctuation and folds by UTF-8 bytes'
   assert.equal(await readCalendarExport(path), null);
   await writeFile(file, body.replace('END:VEVENT', 'BEGIN:VALARM\nACTION:EMAIL\nEND:VALARM\nEND:VEVENT'));
   assert.equal(await readCalendarExport(path), null);
+  await writeFile(file, body);
+  await writeFile(join(path, 'events.json'), JSON.stringify({ events: [] }));
+  assert.equal(await readCalendarExport(path), null);
+});
+
+test('exports upcoming sold-out and closed events with stable IDs and Hackathon categories', async t => {
+  const path = await fixture(t);
+  const event = { start: '2026-07-05T10:00:00+01:00', end: '2026-07-05T12:00:00+01:00' };
+  await writeFile(join(path, 'events.json'), JSON.stringify({
+    events: [
+      { ...event, key: 'galway-founders', title: 'Founders Conference', city: 'Galway', registration_status: 'closed', source_url: 'https://portershed.com/events/', reason: 'Meet founders; network.' },
+      { ...event, key: 'galway-code', title: 'AI Hackethon', registration_status: 'sold_out', venue: 'PorterShed, Galway', registration_url: 'https://luma.com/galway', reason: 'é'.repeat(80) },
+      { ...event, key: 'all-day', title: 'Date only Hack Day', start: '2026-07-05', end: null },
+      { ...event, key: 'not-eligible', title: 'Youth Hackathon', status: 'excluded' },
+      { ...event, key: 'cancelled', title: 'Cancelled Event', status: 'cancelled' },
+      { ...event, key: 'past', title: 'Past Meetup', start: '2026-07-01T08:00:00Z', end: '2026-07-01T09:00:00Z' },
+      { ...event, key: 'early-midnight', title: 'Midnight Crossover', start: '2026-07-03T22:00:00Z', end: '2026-07-03T23:30:00Z' }
+    ],
+    coverage: { run_at: '2026-07-04T08:00:00+01:00' }
+  }));
+  const now = new Date('2026-07-03T23:00:00Z');
+  const exportFile = await readCalendarExport(path, { now });
+  const body = exportFile.replace(/\r\n /g, '');
+  assert.match(body, /SUMMARY:Hackathon: AI Hackethon \(Sold out\)/);
+  assert.match(body, /SUMMARY:Founders Conference \(Registration closed\)/);
+  assert.match(body, /SUMMARY:Midnight Crossover/);
+  assert.match(body, /UID:galway-code@ai-job-harness.events/);
+  assert.match(body, /CATEGORIES:Hackathon/);
+  assert.match(body, /DTSTAMP:20260704T070000Z/);
+  assert.match(body, /DTSTART:20260705T090000Z/);
+  assert.match(body, /DESCRIPTION:Registration closed\\nMeet founders\\; network\./);
+  assert.match(body, /LOCATION:PorterShed\\, Galway/);
+  assert.doesNotMatch(body, /Date only Hack Day|Youth Hackathon|Cancelled Event|Past Meetup/);
+  assert.ok(exportFile.split('\r\n').every(line => Buffer.byteLength(line) <= 75));
 });

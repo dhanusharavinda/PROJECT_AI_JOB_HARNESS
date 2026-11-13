@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, Download, ExternalLink, List, RefreshCw } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Code2, Download, ExternalLink, List, RefreshCw } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 
@@ -16,6 +16,7 @@ type Event = {
   city: string | null;
   venue: string | null;
   isGalway: boolean;
+  isHackathon: boolean;
   sourceUrl: string | null;
   registrationUrl: string | null;
   registrationStatus: string | null;
@@ -72,18 +73,25 @@ function isArchived(event: Event, today: string) {
   const lastDay = event.end && event.end >= event.start
     ? dateOnly.test(event.end) ? event.end : new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format(new Date(event.end))
     : event.day;
-  return lastDay < today || ["cancelled", "excluded", "postponed"].includes(event.status) || event.registrationStatus === "closed";
+  return lastDay < today || ["cancelled", "excluded", "postponed"].includes(event.status);
 }
 
 function eventStatus(event: Event, archived: boolean) {
   if (event.status === "cancelled") return "Cancelled";
   if (event.status === "postponed") return "Postponed";
   if (event.status === "excluded") return "Restricted attendance";
+  if (event.registrationStatus === "sold_out") return "Sold out";
   if (event.registrationStatus === "closed") return "Registration closed";
   if (archived) return "Past event";
   if (event.registrationStatus === "waitlist") return "Waitlist";
   if (event.registrationStatus === "open") return "Registration open";
   return "Registration unconfirmed";
+}
+
+function HackathonLabel() {
+  return <span className="inline-flex items-center gap-1 rounded-sm bg-brand-soft px-1.5 py-0.5 text-xs font-medium text-brand-text">
+    <Code2 className="size-3.5 shrink-0" aria-hidden /> Hackathon
+  </span>;
 }
 
 function times(event: Event) {
@@ -112,13 +120,15 @@ export function EventsCalendar({ data, today }: { data: CalendarData; today: str
   const [period, setPeriod] = useState("upcoming");
   const [location, setLocation] = useState("all");
   const [source, setSource] = useState("all");
+  const [kind, setKind] = useState("all");
   const [selectedDay, setSelectedDay] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const filtered = data.events.filter(event => {
     const archived = isArchived(event, today);
     return (period === "all" || (period === "history") === archived)
       && (location === "all" || (location === "galway") === event.isGalway)
-      && (source === "all" || tags(event).includes(source));
+      && (source === "all" || tags(event).includes(source))
+      && (kind === "all" || event.isHackathon);
   });
   const byDay = new Map<string, Event[]>();
   for (const event of filtered) {
@@ -157,6 +167,12 @@ export function EventsCalendar({ data, today }: { data: CalendarData; today: str
             <span id="event-source-label">Source</span>
             <select aria-labelledby="event-source-label" value={source} className={filterClass} onChange={event => { setSource(event.target.value); resetSelection(); }}>
               <option value="all">All sources</option><option>GradIreland</option><option>Eventbrite</option><option>Other organisers</option>
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs text-muted">
+            <span id="event-kind-label">Type</span>
+            <select aria-labelledby="event-kind-label" value={kind} className={filterClass} onChange={event => { setKind(event.target.value); resetSelection(); }}>
+              <option value="all">All types</option><option value="hackathon">Hackathons</option>
             </select>
           </label>
         </div>
@@ -200,21 +216,30 @@ export function EventsCalendar({ data, today }: { data: CalendarData; today: str
             <div className="grid grid-cols-7" aria-label="Days of the month">
               {days.map((day, index) => {
                 const options = byDay.get(day) ?? [];
+                const first = options.find(event => event.isHackathon) ?? options[0];
+                const hasHackathon = Boolean(first?.isHackathon);
                 const inCurrentMonth = day.startsWith(month);
                 const currentDay = day === today;
                 return (
                   <button type="button" key={day} aria-pressed={day === selectedDay} aria-current={currentDay ? "date" : undefined}
-                    aria-label={`${longDay.format(new Date(day))}, ${options.length} ${options.length === 1 ? "event" : "events"}`}
+                    aria-label={`${longDay.format(new Date(day))}, ${options.length} ${options.length === 1 ? "event" : "events"}${hasHackathon ? ", includes a hackathon" : ""}`}
                     className={cn("flex min-h-12 min-w-0 flex-col items-start gap-1 overflow-hidden border-b border-r border-border p-1.5 text-left tabular-nums hover:bg-surface-hover focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/60 sm:min-h-20 sm:p-2",
                       index % 7 === 6 && "border-r-0", index % 7 >= 5 && "bg-surface/50",
                       day === selectedDay && "bg-brand-soft", !inCurrentMonth && "text-muted")}
-                    onClick={() => { setSelectedDay(day === selectedDay ? "" : day); setSelectedId(""); }}>
+                    onClick={() => {
+                      setSelectedDay(day === selectedDay ? "" : day);
+                      setSelectedId(day === selectedDay ? "" : first?.id ?? "");
+                    }}>
                     <span className={cn("grid size-6 place-items-center rounded-md text-xs", currentDay && "bg-brand-soft font-semibold text-brand-text")}>{Number(day.slice(-2))}</span>
                     {options.length > 0 && <>
                       <span className="ml-1.5 inline-flex items-center gap-1 text-xs text-brand-text max-sm:flex sm:hidden" aria-hidden>
-                        <span className="size-1.5 rounded-full bg-brand" />{options.length > 1 ? options.length : ""}
+                        {hasHackathon ? <Code2 className="size-3.5" /> : <span className="size-1.5 rounded-full bg-brand" />}
+                        {options.length > 1 ? options.length : ""}
                       </span>
-                      <span className="hidden w-full truncate rounded-sm bg-brand-soft px-1 py-0.5 text-[11px] leading-tight text-brand-text sm:block" title={options[0].title}>{options[0].title}</span>
+                      <span className="hidden w-full min-w-0 items-center gap-1 rounded-sm bg-brand-soft px-1 py-0.5 text-[11px] leading-tight text-brand-text sm:flex" title={first.title}>
+                        {hasHackathon && <Code2 className="size-3 shrink-0" aria-hidden />}
+                        <span className="truncate">{first.title}</span>
+                      </span>
                       {options.length > 1 && <span className="hidden pl-1 text-[11px] text-muted sm:block">+{options.length - 1} more</span>}
                     </>}
                   </button>
@@ -232,7 +257,15 @@ export function EventsCalendar({ data, today }: { data: CalendarData; today: str
                   <button type="button" aria-pressed={event.id === selected?.id} className={cn("flex w-full items-start gap-4 px-4 py-3 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/50", event.id === selected?.id && "bg-brand-soft")}
                     onClick={() => setSelectedId(event.id)}>
                     <span className="w-14 shrink-0 text-sm tabular-nums text-muted">{shortDay.format(new Date(event.day))}</span>
-                    <span className="min-w-0"><span className="block break-words text-sm font-medium">{event.title}</span><span className="text-xs text-muted">{[event.city, times(event)].filter(Boolean).join(" · ")}</span></span>
+                    <span className="min-w-0">
+                      <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+                        <span className="break-words">{event.title}</span>
+                        {event.isHackathon && <HackathonLabel />}
+                      </span>
+                      <span className="text-xs text-muted">{[event.city, times(event),
+                        ["closed", "sold_out", "waitlist"].includes(event.registrationStatus ?? "") ? eventStatus(event, isArchived(event, today)) : null]
+                        .filter(Boolean).join(" · ")}</span>
+                    </span>
                   </button>
                 </li>
               ))}
@@ -252,7 +285,11 @@ export function EventsCalendar({ data, today }: { data: CalendarData; today: str
           </label>}
           {selected ? <div className="space-y-4 p-4">
             <div>
-              <div className="mb-2 flex flex-wrap gap-2 text-xs text-muted"><span>{longDay.format(new Date(selected.day))}</span><span>{eventStatus(selected, isArchived(selected, today))}</span></div>
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                <span>{longDay.format(new Date(selected.day))}</span>
+                <span>{eventStatus(selected, isArchived(selected, today))}</span>
+                {selected.isHackathon && <HackathonLabel />}
+              </div>
               <h3 className="break-words text-xl font-semibold leading-tight">{selected.title}</h3>
               {selected.organiser && <p className="mt-1 break-words text-sm text-muted">{selected.organiser}</p>}
             </div>
@@ -267,7 +304,7 @@ export function EventsCalendar({ data, today }: { data: CalendarData; today: str
             {selected.reason && <p className="break-words text-sm leading-relaxed text-muted">{selected.reason}</p>}
             <div className="flex flex-wrap gap-2">
               {selected.registrationUrl && <a href={selected.registrationUrl} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "outline" })}>
-                {isArchived(selected, today) ? "View listing" : "Registration details"} <ExternalLink className="size-3.5" aria-hidden />
+                {isArchived(selected, today) || ["closed", "sold_out"].includes(selected.registrationStatus ?? "") ? "View listing" : "Registration details"} <ExternalLink className="size-3.5" aria-hidden />
               </a>}
               {selected.sourceUrl && selected.sourceUrl !== selected.registrationUrl && <a href={selected.sourceUrl} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "ghost" })}>
                 Source <ExternalLink className="size-3.5" aria-hidden />
@@ -286,6 +323,7 @@ export function EventsCalendar({ data, today }: { data: CalendarData; today: str
           <CheckLine label="Eventbrite emails" check={data.coverage.eventbrite_alerts} />
           <CheckLine label="Eventbrite discovery" check={data.coverage.eventbrite_public_discovery} />
           <CheckLine label="Galway" check={data.coverage.galway} />
+          <CheckLine label="Hackathons" check={data.coverage.hackathons} />
         </ul>
       </details>
     </>
