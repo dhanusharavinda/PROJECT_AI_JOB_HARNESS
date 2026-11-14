@@ -1,0 +1,101 @@
+widget "Career Ops Events" {
+  meta {
+    owl: 10
+    version: "1.0.0"
+    description: "Upcoming Irish events from Career Ops, with Galway, hackathon and ticket highlights."
+    category: "productivity"
+  }
+  size: 6x4
+  minSize: 3x3
+  padding: 10
+
+  let origin = "https://career-ops.example.invalid"
+  source feed = http("${origin}/api/hermes-events/summary") every 5m json timeout 10s status
+
+  let ready = feed.ok && feed.out.state == "ready"
+  let next = ready ? feed.out.next ?? [] : []
+  let highlights = ready ? feed.out.highlights ?? [] : []
+  let events = flatten([next, highlights])
+  let firstEvent = next[0]
+  let hackathon = find(events, e => e.isHackathon)
+  let galway = find(events, e => e.isGalway)
+  let preview = unique([firstEvent, hackathon, galway].filter(e => e != null))
+  let hint = feed == null ? "Loading events…" : !feed.ok ? "Cannot reach Career Ops" :
+    !ready ? "Event feed unavailable" : "No upcoming events"
+  let upcoming = feed.out.count ?? 0
+  let hacks = feed.out.hackathons ?? 0
+
+  onTap: screen()
+
+  component EventRow(event, expanded = false) {
+    let date = fmtTime(parseTime("${event.day}T12:00:00Z"), "d MMM", "Europe/Dublin", "en")
+    let tickets = get({open: "Tickets open", waitlist: "Waitlist", closed: "Registration closed",
+      sold_out: "Sold out"}, event.registrationStatus, "")
+    let details = join([date, event.isGalway ? "Galway" : event.city, tickets].filter(s => s != null && s != ""), " · ")
+
+    Column {
+      gap: 2
+      padding: [0, 9]
+      fill: width
+      onTap: url("${origin}/events?event=${enc(event.id)}")
+      Text {
+        text: event.isHackathon ? "Hackathon: ${event.title}" : event.title
+        bold: true
+        color: event.isHackathon ? accent : foreground
+        font: sans
+        fontSize: expanded ? 15 : 13
+        maxLines: expanded ? 2 : 1
+      }
+      Text { text: details; font: sans; fontSize: 12; color: muted; maxLines: 2 }
+    }
+  }
+
+  Column {
+    gap: 4
+    Text { text: "Career Ops Events"; style: title; font: sans; maxLines: 2 }
+    if len(preview) > 0 {
+      Text { text: "${upcoming} upcoming · ${hacks} ${hacks == 1 ? 'hackathon' : 'hackathons'}"; font: sans; color: muted; maxLines: 1 }
+      Column {
+        weight: 1
+        scroll: true
+        gap: 4
+        for event in preview key event.id {
+          EventRow { event: event }
+        }
+      }
+    } else {
+      Text { text: hint; font: sans; style: body; color: muted }
+    }
+  }
+
+  screen {
+    title: "Career Ops Events"
+    Column {
+      gap: 8
+      Row {
+        gap: 8
+        Button { text: "Open calendar"; height: 48; weight: 1; onTap: url("${origin}/events") }
+        Button { text: "Refresh"; height: 48; onTap: refresh() }
+      }
+      if len(events) > 0 {
+        Column {
+          weight: 1
+          scroll: true
+          gap: 8
+          Text { text: "Next events"; font: sans; bold: true }
+          for event in next key event.id {
+            EventRow { event: event; expanded: true }
+          }
+          if len(highlights) > 0 {
+            Text { text: "More Galway events and hackathons"; font: sans; bold: true }
+            for event in highlights key event.id {
+              EventRow { event: event; expanded: true }
+            }
+          }
+        }
+      } else {
+        Text { text: hint; font: sans; style: body; color: muted }
+      }
+    }
+  }
+}

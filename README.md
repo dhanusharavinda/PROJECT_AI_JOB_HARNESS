@@ -8,6 +8,8 @@ With the local server running, open [Career Ops](http://127.0.0.1:3011). Use **E
 
 If this is your first visit, follow [Start here in two minutes](docs/CAREER_OPS_GUIDE.md#start-here-in-two-minutes). The guide also lists the [running schedules](docs/CAREER_OPS_GUIDE.md#what-runs-automatically), dashboard features, native modes and limitations.
 
+To see events on your Android home screen, follow the [Omalauncher widget setup](docs/OMALAUNCHER_EVENTS.md).
+
 Run these from PowerShell to launch the dashboard or inspect the overnight worker.
 
 ```powershell
