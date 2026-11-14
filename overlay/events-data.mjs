@@ -145,6 +145,25 @@ export async function readCalendar(eventsDir) {
   }
 }
 
+export function summarizeUpcoming(calendar, now = new Date()) {
+  const today = dateValue(now.toISOString()).day;
+  const upcoming = calendar.events.filter(event =>
+    event.status === 'listed' && ((event.end && event.end >= event.start && dateValue(event.end)?.day) || event.day) >= today);
+  const summary = ({ id, title, day, city, isGalway, isHackathon, registrationStatus }) => ({
+    id, title, day, city, isGalway, isHackathon, registrationStatus,
+  });
+  const next = upcoming.slice(0, 4);
+  const highlight = [upcoming.find(event => event.isHackathon), upcoming.find(event => event.isGalway)];
+  return {
+    state: calendar.state,
+    updatedAt: calendar.updatedAt,
+    count: upcoming.length,
+    hackathons: upcoming.filter(event => event.isHackathon).length,
+    next: next.map(summary),
+    highlights: [...new Set(highlight.filter(event => event && !next.includes(event)))].map(summary),
+  };
+}
+
 function foldCalendarLine(line) {
   let result = '';
   let width = 0;

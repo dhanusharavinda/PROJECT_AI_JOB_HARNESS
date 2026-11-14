@@ -3,7 +3,21 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readCalendar, readCalendarExport } from '../overlay/events-data.mjs';
+import { readCalendar, readCalendarExport, summarizeUpcoming } from '../overlay/events-data.mjs';
+
+test('widget summary keeps closed upcoming events and excludes restricted or past ones on the Dublin date', () => {
+  const calendar = { state: 'ready', updatedAt: null, events: [
+    { id: 'old', status: 'listed', day: '2026-06-11' },
+    { id: 'ongoing', status: 'listed', day: '2026-06-11', start: '2026-06-11T22:00:00Z', end: '2026-06-11T23:30:00Z' },
+    { id: 'future', status: 'listed', day: '2026-06-12', isHackathon: true, registrationStatus: 'closed' },
+    { id: 'restricted', status: 'excluded', day: '2026-06-12', isHackathon: true },
+  ] };
+  const result = summarizeUpcoming(calendar, new Date('2026-06-11T23:15:00Z'));
+  assert.equal(result.count, 2);
+  assert.equal(result.hackathons, 1);
+  assert.deepEqual(result.next.map(event => event.id), ['ongoing', 'future']);
+  assert.equal(result.next[1].registrationStatus, 'closed');
+});
 
 async function fixture(t) {
   const path = await mkdtemp(join(tmpdir(), 'career-events-'));

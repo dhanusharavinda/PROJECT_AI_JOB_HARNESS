@@ -1,0 +1,10 @@
+{
+  "custom/career-ops-events": {
+    "exec": "python3 ~/.config/waybar/scripts/career-ops-events.py status",
+    "return-type": "json",
+    "interval": 120,
+    "escape": false,
+    "on-click": "python3 ~/.config/waybar/scripts/career-ops-events.py open",
+    "on-click-right": "python3 ~/.config/waybar/scripts/career-ops-events.py next"
+  }
+}

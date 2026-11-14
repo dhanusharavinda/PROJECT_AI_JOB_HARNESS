@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "careerops.events",
+  "name": "Career Ops Events",
+  "version": "1.0.0",
+  "description": "Upcoming events and hackathons from the Career Ops calendar",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "Widget.qml" },
+  "barWidget": {
+    "displayName": "Career Ops Events",
+    "category": "Time",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

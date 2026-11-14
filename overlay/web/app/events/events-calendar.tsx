@@ -112,17 +112,17 @@ function CheckLine({ label, check }: { label: string; check?: Check }) {
   );
 }
 
-export function EventsCalendar({ data, today }: { data: CalendarData; today: string }) {
+export function EventsCalendar({ data, today, initialEvent }: { data: CalendarData; today: string; initialEvent?: string }) {
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
   const [month, setMonth] = useState(today.slice(0, 7));
-  const [view, setView] = useState<"month" | "list">("month");
-  const [period, setPeriod] = useState("upcoming");
+  const [view, setView] = useState<"month" | "list">(initialEvent ? "list" : "month");
+  const [period, setPeriod] = useState(initialEvent && data.events.some(event => event.id === initialEvent && isArchived(event, today)) ? "history" : "upcoming");
   const [location, setLocation] = useState("all");
   const [source, setSource] = useState("all");
   const [kind, setKind] = useState("all");
   const [selectedDay, setSelectedDay] = useState("");
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(initialEvent ?? "");
   const filtered = data.events.filter(event => {
     const archived = isArchived(event, today);
     return (period === "all" || (period === "history") === archived)
