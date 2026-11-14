@@ -11,6 +11,10 @@ const exploreViewPath = 'components/explore/explorer-view.tsx';
 const configPagePath = 'app/config/page.tsx';
 const nativeRunPath = 'app/api/run/route.ts';
 const jobStorePath = 'components/jobs/job-store.tsx';
+const todayPath = 'components/home/today-dashboard.tsx';
+const portalsPagePath = 'app/portals/page.tsx';
+const explorePagePath = 'app/explore/page.tsx';
+const pdfButtonPath = 'components/generate-pdf-button.tsx';
 
 async function readOptional(path) {
   try {
@@ -53,6 +57,14 @@ function installExploreDefaults(source) {
     ].join(newline),
     explorePortalsPath,
   );
+}
+
+function installProfileSearch(source) {
+  return replaceAnchor(replaceAnchor(source,
+    'export function seedExploreFilters():',
+    'export function seedExploreFilters(useProfile = false):', explorePortalsPath),
+    'if (filters.positive.length === 0) {',
+    'if (useProfile || filters.positive.length === 0) {', explorePortalsPath);
 }
 
 function installExploreActions(source) {
@@ -111,6 +123,7 @@ function installExploreActions(source) {
 
 function installModelPanel(source) {
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  if (source.includes('<TailoringProviderPanel />')) return source;
   return replaceAnchor(source,
     [
       'import { ConfigForm } from "@/components/config-form";',
@@ -136,6 +149,54 @@ function installModelPanel(source) {
     ].join(newline),
     configPagePath,
   );
+}
+
+function installSearchEntry(source) {
+  return replaceAnchor(source,
+    '<Link href="/explore" className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]">',
+    '<Link href="/explore?profile=1" className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]">',
+    todayPath,
+  ).replace('Find new roles <ArrowRight', 'Find jobs for my CV <ArrowRight');
+}
+
+function installPortalsEditor(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const next = newline + 'import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";';
+  return replaceAnchor(source, 'import { PortalsView } from "@/components/portals-view";' + next,
+    'import { PortalsView } from "@/components/portals-view";' + newline
+      + 'import { CareerSiteForm } from "@/components/career-site-form";' + next, portalsPagePath)
+    .replace(/^(\s*)<PortalsView watched=\{watched\} missing=\{missing\} target=\{target\} \/>$(?!\r?\n\s*<CareerSiteForm)/m,
+      '$&' + newline + '        <CareerSiteForm />');
+}
+
+function installProjectPicker(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const anchor = 'import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";';
+  const configured = source.includes('import { ProjectPicker }') ? source
+    : replaceAnchor(source, anchor, anchor + newline + 'import { ProjectPicker } from "@/components/project-picker";', pdfButtonPath)
+    .replace(/^( +)<FailureNote failure=\{state.failure\} jobQuery=\{jobQuery\} \/>$/gm,
+      '$&' + newline + '$1<ProjectPicker report={n} company={company} />');
+  if (configured.includes('import { ReferralContacts }')) return configured;
+  return configured.replace('import { ProjectPicker } from "@/components/project-picker";',
+    'import { ProjectPicker } from "@/components/project-picker";' + newline + 'import { ReferralContacts } from "@/components/referral-contacts";')
+    .replace(/^( +)<ProjectPicker report=\{n\} company=\{company\} \/>$/gm,
+      '$&' + newline + '$1<ReferralContacts company={company} />');
+}
+
+function installJobControls(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const configured = source.includes('<JobSettingsPanel />') ? source : replaceAnchor(source,
+    'import { TailoringProviderPanel } from "@/components/tailoring-provider-panel";' + newline + newline,
+    'import { TailoringProviderPanel } from "@/components/tailoring-provider-panel";' + newline
+      + 'import { JobSettingsPanel } from "@/components/job-settings-panel";' + newline
+      + 'import { ProjectBank } from "@/components/project-bank";' + newline + newline,
+    configPagePath,
+  ).replace(/^(\s*)<TailoringProviderPanel \/>$(?!\r?\n\s*<JobSettingsPanel)/m,
+    '$1<TailoringProviderPanel />' + newline + '        <JobSettingsPanel />' + newline + '        <ProjectBank />');
+  if (configured.includes('<ReferralContacts />')) return configured;
+  return configured.replace('import { ProjectBank } from "@/components/project-bank";',
+    'import { ProjectBank } from "@/components/project-bank";' + newline + 'import { ReferralContacts } from "@/components/referral-contacts";')
+    .replace('<ProjectBank />', '<ProjectBank />' + newline + '        <ReferralContacts />');
 }
 
 function installModelTailoring(source) {
@@ -207,13 +268,31 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
 
   const source = join(overlayDir, 'web');
   const owned = new Map([['lib/hermes-events.mjs', await readFile(join(overlayDir, 'events-data.mjs'), 'utf8')]]);
+  owned.set('lib/harness-job-settings.mjs', await readFile(new URL('./job-settings.mjs', import.meta.url), 'utf8'));
   const transforms = [
-    [explorePortalsPath, installExploreDefaults],
-    [exploreViewPath, installExploreActions],
-    [configPagePath, installModelPanel],
+    [explorePortalsPath, contents => {
+      const installed = installExploreDefaults(contents);
+      return overlayDir === defaultOverlayDir ? installProfileSearch(installed) : installed;
+    }],
+    [exploreViewPath, contents => {
+      const installed = installExploreActions(contents);
+      if (overlayDir !== defaultOverlayDir) return installed;
+      return replaceAnchor(installed,
+        'initFilters(sp.toString() ? paramsToFilters(sp) : seed.filters);',
+        'initFilters(sp.get("profile") === "1" ? paramsToFilters(sp, seed.filters) : sp.toString() ? paramsToFilters(sp) : seed.filters);',
+        exploreViewPath);
+    }],
+    [configPagePath, contents => installJobControls(installModelPanel(contents))],
     [nativeRunPath, installModelTailoring],
     [jobStorePath, installModelJobGate],
   ];
+  if (overlayDir === defaultOverlayDir) transforms.push([todayPath, installSearchEntry], [portalsPagePath, installPortalsEditor],
+    [pdfButtonPath, installProjectPicker],
+    [explorePagePath, contents => replaceAnchor(replaceAnchor(contents,
+      'export default function ExplorePage() {',
+      'export default async function ExplorePage({ searchParams }: { searchParams: Promise<{ profile?: string }> }) {', explorePagePath),
+      'seed = seedExploreFilters();',
+      'seed = seedExploreFilters((await searchParams).profile === "1");', explorePagePath)]);
   const managedPaths = new Set(['lib/nav-items.ts', 'app/layout.tsx', ...transforms.map(([name]) => name)]);
   for (const name of (await filesUnder(source)).sort()) {
     if (owned.has(name) || managedPaths.has(name)) {

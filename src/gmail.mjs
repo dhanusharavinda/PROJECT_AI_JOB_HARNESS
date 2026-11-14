@@ -258,7 +258,7 @@ export function makeGmail(config, connect = startConnector, clock = Date.now) {
       const count = await saveAlerts(directory, jobs, prefix);
       return { count, problems: nextPage ? [`${publicSource} Gmail collection exceeded its per-run page limit.`] : [] };
     } catch {
-      return { count: 0, problems: [`${publicSource} Gmail collection failed. Check the installed Gmail plugin connection and Codex login.`] };
+      return { count: 0, problems: [`${publicSource} Gmail collection failed. Check the Gmail authorization for this worker.`] };
     } finally {
       client?.close();
     }
@@ -293,4 +293,56 @@ export function makeGmail(config, connect = startConnector, clock = Date.now) {
       return result;
     }
   };
+}
+
+export function makeCloudGmail(config, env = process.env, fetchFn = fetch) {
+  const clientId = env.CAREER_OPS_GMAIL_CLIENT_ID?.trim();
+  const refresh = env.CAREER_OPS_GMAIL_REFRESH_TOKEN?.trim();
+  const expected = env.CAREER_OPS_GMAIL_ADDRESS?.trim().toLowerCase();
+  if (!clientId || !refresh || !expected) {
+    throw new Error('Set the intended Gmail address, OAuth client ID and read-only refresh token on the cloud host.');
+  }
+  return makeGmail(config, () => {
+    let token;
+    async function json(url, options) {
+      const response = await fetchFn(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(20_000) });
+      if (!response.ok) throw new Error('Gmail authorization or request failed.');
+      return response.json();
+    }
+    async function google(path) {
+      return json('https://gmail.googleapis.com/gmail/v1/users/me/' + path, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+    return {
+      initialized() {},
+      close() {},
+      async request(method, params) {
+        if (method === 'initialize') {
+          const body = new URLSearchParams({ client_id: clientId, refresh_token: refresh, grant_type: 'refresh_token' });
+          if (env.CAREER_OPS_GMAIL_CLIENT_SECRET) body.set('client_secret', env.CAREER_OPS_GMAIL_CLIENT_SECRET);
+          const access = await json('https://oauth2.googleapis.com/token', { method: 'POST', body });
+          token = access.access_token;
+          if (typeof token !== 'string' || !token || typeof access.scope === 'string'
+            && !access.scope.split(/\s+/).includes('https://www.googleapis.com/auth/gmail.readonly')) {
+            throw new Error('Gmail requires read-only authorization.');
+          }
+          const profile = await google('profile');
+          if (profile.emailAddress?.toLowerCase() !== expected) throw new Error('Gmail mailbox does not match the configured account.');
+        }
+        if (method === 'thread/start') return { thread: { id: 'gmail-rest' } };
+        if (params?.tool === 'gmail.search_email_ids') {
+          const { query, max_results, next_page_token } = params.arguments;
+          const search = new URLSearchParams({ q: query, maxResults: max_results });
+          if (next_page_token) search.set('pageToken', next_page_token);
+          const result = await google(`messages?${search}`);
+          return { structuredContent: { message_ids: (result.messages ?? []).map(message => message.id), next_page_token: result.nextPageToken } };
+        }
+        if (params?.tool === 'gmail.batch_read_email') {
+          const responses = await Promise.all(params.arguments.message_ids.map(id => google(`messages/${encodeURIComponent(id)}?format=full`)));
+          return { structuredContent: { responses } };
+        }
+      },
+    };
+  });
 }

@@ -7,12 +7,13 @@ import { makeTelegram } from '../src/telegram.mjs';
 import { runTick } from '../src/worker.mjs';
 import { installDashboardOverlay } from '../src/install-dashboard-overlay.mjs';
 import { providerSettings } from '../src/model-provider.mjs';
+import { readJobSettings } from '../src/job-settings.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
 async function main() {
   if (command === 'help') {
-    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | gmail-once | eventbrite-once | test-telegram');
+    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | gmail-once | eventbrite-once | test-telegram');
     return;
   }
 
@@ -28,6 +29,7 @@ async function main() {
         CAREER_OPS_PROFILE: join(config.dataRoot, 'config', 'profile.yml'),
         CAREER_OPS_HERMES_EVENTS_DIR: dirname(config.eventsInbox), CAREER_OPS_WEB_ALLOWED_HOSTS: '',
         CAREER_OPS_HARNESS_ROOT: root,
+        CAREER_OPS_HARNESS_MIN_SCORE: String(config.minScore),
         CAREER_OPS_HARNESS_PROVIDER_DEFAULTS: JSON.stringify(tailoring) },
       stdio: 'inherit'
     };
@@ -99,6 +101,7 @@ async function main() {
       const timestamp = key => state.get(key) ? new Date(Number(state.get(key))).toISOString() : null;
       console.log(JSON.stringify({
         lastTick: timestamp('last_tick'),
+        lastFastAttempt: timestamp('last_fast_attempt'),
         fastBaseline: timestamp('fast_baseline'),
         broadBaseline: timestamp('broad_baseline'),
         lastBroadAttempt: timestamp('last_broad_attempt'),
@@ -115,17 +118,27 @@ async function main() {
       console.log('Job queued for the next tick.');
       return;
     }
-    if (command !== 'tick' || (argument && argument !== '--scan-only')) {
+    const cloud = command === 'cloud-tick';
+    if ((!cloud && command !== 'tick') || (argument && argument !== '--scan-only')) {
       throw new Error('Unknown command. Run node scripts/run.mjs help');
     }
     for (const path of [join(config.dataRoot, 'cv.md'), join(config.dataRoot, 'config', 'profile.yml')]) {
       if (argument !== '--scan-only' && !readFileSync(path, 'utf8').trim()) throw new Error(`Empty input: ${path}`);
     }
     const { makeCareerOps } = await import('../src/career-ops.mjs');
-    const gmail = (config.gmail.enabled || config.gmail.eventbriteEnabled) && argument !== '--scan-only' ? await loadGmail() : undefined;
-    const summary = await runTick({ config, state, careerOps: makeCareerOps(config), telegram, gmail, scanOnly: argument === '--scan-only' });
+    let gmail;
+    if (argument !== '--scan-only' && (config.gmail.enabled || config.gmail.eventbriteEnabled)) {
+      gmail = cloud ? (await import('../src/gmail.mjs')).makeCloudGmail(config) : await loadGmail();
+    }
+    const settings = readJobSettings(config.dataRoot, config.minScore);
+    const workerConfig = { ...config, ...settings, minScore: settings.minimumScore };
+    const delivery = cloud && argument !== '--scan-only'
+      ? (await import('../src/telegram-cloud.mjs')).cloudTelegram()
+      : telegram;
+    const summary = await runTick({ config: workerConfig, state, careerOps: makeCareerOps(workerConfig),
+      telegram: delivery, gmail, scanOnly: argument === '--scan-only', scheduled: cloud });
     console.log(JSON.stringify(summary));
-    if (summary.problems.length) process.exitCode = 1;
+    if (summary.problems.length || cloud && summary.warnings.some(message => message.includes('Gmail collection failed'))) process.exitCode = 1;
   } finally {
     state.close();
   }

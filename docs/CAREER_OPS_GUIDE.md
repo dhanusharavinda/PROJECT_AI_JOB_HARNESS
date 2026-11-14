@@ -23,13 +23,15 @@ The selected provider must complete the request. If it fails, the worker reports
 
 | Check | Cadence on this installation | What happens |
 | --- | --- | --- |
-| Priority employer boards | Every five minutes | Hermes triggers a local scan and processes new jobs. A verified Ireland-eligible match with an apply verdict and a score of at least 4/5 can send the employer link, then the tailored CV PDF, to Telegram. |
-| Wider employer sweep | Every six hours | A time-limited Ireland-filtered sweep extends coverage and can save progress for another run. |
-| LinkedIn job alert emails | Every 30 minutes | The enabled read-only Gmail intake checks for LinkedIn alerts. The harness needs a verifiable employer posting before it can tailor automatically. LinkedIn controls when it sends alerts. |
-| Eventbrite organiser emails | Every 30 minutes | The enabled read-only Gmail intake saves event details from relevant announcements for the events digest. |
+| Priority employer boards | Cloud worker, configurable | Configure the peak and off-peak intervals and optional weekday restriction under **Config → Job automation**. The former local Hermes job watcher is paused on this installation. |
+| Wider employer sweep | Every six hours when the worker runs | A time-limited Ireland-filtered sweep extends coverage and can save progress for another run. |
+| LinkedIn job alert emails | Dots or the cloud worker, after Gmail authorization | Dots can use a Gmail trigger where available. The cloud worker checks the selected sender and needs a verifiable employer posting before it can tailor. LinkedIn controls when it sends alerts. |
+| Eventbrite organiser emails | Optional cloud Gmail intake | The worker can save public event details from relevant announcements for the events digest after Gmail is authorized. |
 | Events and hackathons | Daily at 08:30 Dublin time | The same Hermes schedule checks GradIreland, received Eventbrite alerts and publicly verifiable organiser listings, with a dedicated Galway search and a Hackathons section for new or changed hackathon results. |
 
-The schedules are already configured. Keep Windows, WSL, Hermes and the network available. The first confirmed live receipt of a matching LinkedIn job alert is still pending on this installation. In LinkedIn Jobs, open a saved search or create one, switch **Set alert** on, then select **Daily** and enable **Email** in **Manage alerts**. Check that LinkedIn sends to the Gmail inbox connected to the harness. Follow relevant organisers to receive more Eventbrite announcements. [LinkedIn job alerts](https://www.linkedin.com/help/linkedin/answer/a511279) · [LinkedIn and events guide](EVENTS_AND_LINKEDIN.md)
+The offline job watcher needs account setup. In LinkedIn Jobs, open a saved search or create one, switch **Set alert** on, then select **Daily** and enable **Email** in **Manage alerts**. Verify that the alerts arrive in the intended Gmail account, then connect that account to Dots or the cloud worker. The Hermes events digest still needs its host online. [Cloud setup](CLOUD_JOB_WATCH.md) · [LinkedIn job alerts](https://www.linkedin.com/help/linkedin/answer/a511279)
+
+Use **Today → Find jobs for my CV** to review your saved profile roles and run a free search. Use **Portals → Add career site** to test and save supported employer board URLs. In **Config**, set the score, CV and cover letter toggles, daily draft limit and scan windows. Add approved projects to **Project bank**, then use **Choose CV projects** on any evaluated report to pick up to three manually. Import your LinkedIn Connections CSV under **Referral contacts** to find employer matches on the report. Verify the current employer in LinkedIn before manually asking for a referral.
 
 ## Find a job and apply
 

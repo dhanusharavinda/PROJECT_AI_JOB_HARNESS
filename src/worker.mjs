@@ -1,6 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { canonicalJobUrl } from './state.mjs';
+import { intervalFor } from './job-settings.mjs';
 
 const minute = 60_000;
 
@@ -8,12 +9,10 @@ function oneLine(value, fallback = '') {
   return String(value || fallback).replace(/[\p{Cc}\p{Cf}]/gu, ' ').replaceAll('\u2014', ',').trim().slice(0, 250);
 }
 
-function jobMessage(job, result, heading) {
+function jobMessage(job, result) {
   const title = oneLine(result.title || job.title, 'AI job');
-  const details = [result.company || job.company, result.location || job.location]
-    .map(value => oneLine(value)).filter(Boolean).join(' | ');
-  const score = result.score == null ? '' : `Fit ${result.score}/5. `;
-  return [heading, title, details, score + oneLine(result.reason), result.url || job.url].filter(Boolean).join('\n');
+  return [[title, result.company || job.company, result.location || job.location, result.score == null ? '' : `${result.score}/5`]
+    .map(value => oneLine(value).slice(0, 95)).filter(Boolean).join(' · '), result.url || job.url].join('\n');
 }
 
 async function checkPdf(pdf, dataRoot) {
@@ -25,7 +24,7 @@ async function checkPdf(pdf, dataRoot) {
   if (!(await stat(pdf)).isFile()) throw new Error('Career Ops PDF is missing');
 }
 
-export async function runTick({ config, state, careerOps, telegram, gmail, scanOnly = false, now = Date.now }) {
+export async function runTick({ config, state, careerOps, telegram, gmail, scanOnly = false, scheduled = false, now = Date.now }) {
   const summary = { discovered: 0, baseline: 0, prepared: 0, delivered: 0, review: 0, skipped: 0, problems: [], warnings: [] };
   if (!state.acquire('tick')) return { ...summary, busy: true };
   const record = (job, status) => {
@@ -59,12 +58,18 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
     });
     summary.problems.push(reason);
   };
-  const sendPdf = async (row, result) => {
+  const sendDocuments = async (row, result) => {
     try {
-      await checkPdf(result.pdf, config.dataRoot);
       const title = oneLine(result.title || row.job.title, 'AI job').slice(0, 95);
       const link = state.employerUrl(row.id) || canonicalJobUrl(result.url || row.job.url) || row.job.url;
-      await telegram.sendPdf(result.pdf, `Tailored CV ready\n${title}\n${link}`);
+      const paths = JSON.parse(state.get(`documents:${row.id}`) ?? '{}');
+      for (const [key, label] of [['pdf', 'CV ready'], ['coverPdf', 'Cover letter ready']]) {
+        const file = paths[key] || result[key];
+        if (!file || state.get(`delivered:${key}:${row.id}`)) continue;
+        await checkPdf(file, config.dataRoot);
+        await telegram.sendPdf(file, `${label} · ${title}\n${link}`);
+        state.set(`delivered:${key}:${row.id}`, now());
+      }
       state.result(row.id, { ...result, status: 'sent' });
       summary.delivered++;
     } catch (error) {
@@ -100,7 +105,12 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
     } catch (error) {
       alertProblems = [error.message];
     }
-    summary.problems.push(...alertProblems, ...await scan(false));
+    summary.problems.push(...alertProblems);
+    if (!scheduled || !state.get('last_fast_attempt')
+      || now() - Number(state.get('last_fast_attempt')) >= intervalFor(config, now()) * minute) {
+      state.set('last_fast_attempt', now());
+      summary.problems.push(...await scan(false));
+    }
 
     if (!scanOnly) {
       for (let index = 0; index < config.jobsPerTick; index++) {
@@ -108,29 +118,41 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
         if (!row) break;
         state.attempt(row.id);
         if (row.status === 'delivery') {
-          await sendPdf(row, { pdf: row.pdf, score: row.score });
+          await sendDocuments(row, { pdf: row.pdf, score: row.score });
           continue;
         }
         try {
           const result = await careerOps.prepare(row.job, {
             beforeEvaluate: url => state.claimEmployerUrl(row.id, url),
+            reserveDraft: () => {
+              const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Dublin', dateStyle: 'short' }).format(now());
+              const key = `drafts:${day}`;
+              const ids = JSON.parse(state.get(key) ?? '[]');
+              if (ids.includes(row.id)) return true;
+              if (ids.length >= (config.dailyLimit ?? 5)) return false;
+              state.set(key, JSON.stringify([...ids, row.id]));
+              return true;
+            },
             onMatch: async match => {
               if (row.alert_sent) return;
               try {
-                await telegram.sendText(jobMessage(row.job, match, 'New Ireland AI job match'));
+                await telegram.sendText(jobMessage(row.job, match));
                 state.markAlert(row.id);
               } catch (error) {
-                summary.problems.push(`Initial alert: ${oneLine(error.message)}`);
+                throw new Error(`Initial alert: ${oneLine(error.message)}`);
               }
             }
           });
           if (result.status === 'ready') {
+            state.set(`documents:${row.id}`, JSON.stringify({ pdf: result.pdf, coverPdf: result.coverPdf }));
             state.result(row.id, { ...result, status: 'delivery' });
             summary.prepared++;
-            await sendPdf(row, result);
+            await sendDocuments(row, result);
           } else {
             state.result(row.id, result);
-            summary[result.status === 'review' ? 'review' : 'skipped']++;
+            if (result.status === 'review' || result.status === 'skip') {
+              summary[result.status === 'review' ? 'review' : 'skipped']++;
+            }
           }
         } catch (error) {
           fail(row, error, 'retry');
