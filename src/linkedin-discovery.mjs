@@ -3,7 +3,8 @@ import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { runPaidActor } from './apify-client.mjs';
-import { canonicalJobUrl } from './state.mjs';
+import { canonicalJobUrl, jobIdentity } from './state.mjs';
+import { makeCareerOps } from './career-ops.mjs';
 import { readApifyToken, readLinkedinSettings } from './linkedin-settings.mjs';
 
 const ireland = /\b(?:ireland|dublin|cork|galway|limerick|waterford|sligo|kilkenny|athlone|maynooth|letterkenny)\b/i;
@@ -18,6 +19,22 @@ const clean = (value, max = 400) => String(value ?? '').replace(/[\p{Cc}\p{Cf}]/
   .replaceAll('\u2014', ',').replace(/\s+/g, ' ').trim().slice(0, max);
 const postsPath = dataRoot => join(dataRoot, '.harness', 'linkedin-posts.json');
 const contactsPath = dataRoot => join(dataRoot, '.harness', 'linkedin-contacts.json');
+const companiesPath = dataRoot => join(dataRoot, '.harness', 'linkedin-companies.json');
+const detailsPath = dataRoot => join(dataRoot, '.harness', 'linkedin-job-details.json');
+const publicUrl = value => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+};
+const companyUrl = value => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && /(^|\.)linkedin\.com$/i.test(url.hostname)
+      && /^\/company\/[\w%-]+\/?$/.test(url.pathname)
+      ? `https://www.linkedin.com${url.pathname.replace(/\/$/, '')}` : null;
+  } catch { return null; }
+};
 
 async function readJson(path, fallback) {
   try { return JSON.parse(await readFile(path, 'utf8')); }
@@ -45,6 +62,8 @@ export function normalizeJob(item, capturedAt = new Date().toISOString()) {
     url, title, company, location, jd, source: 'apify-linkedin-job', capturedAt,
     postedAt: /^\d{4}-\d{2}-\d{2}$/.test(item?.postedAt) ? item.postedAt : undefined,
     posterProfileUrl, posterName: clean(item?.jobPosterName, 100),
+    companyLinkedinUrl: companyUrl(item?.companyLinkedinUrl),
+    companyWebsite: publicUrl(item?.companyWebsite),
     applyUrl: canonicalJobUrl(item?.applyUrl),
   };
 }
@@ -81,9 +100,24 @@ export async function readLinkedinContacts(dataRoot) {
   return rows && typeof rows === 'object' && !Array.isArray(rows) ? rows : {};
 }
 
+export async function readLinkedinCompanies(dataRoot) {
+  const rows = await readJson(companiesPath(dataRoot), {});
+  return rows && typeof rows === 'object' && !Array.isArray(rows) ? rows : {};
+}
+
+export async function readLinkedinJobDetails(dataRoot) {
+  const rows = await readJson(detailsPath(dataRoot), {});
+  return rows && typeof rows === 'object' && !Array.isArray(rows) ? rows : {};
+}
+
+function savedForUrl(rows, url) {
+  const identity = jobIdentity(url);
+  return rows[url] ?? Object.entries(rows).find(([key]) => identity && jobIdentity(key) === identity)?.[1];
+}
+
 async function paid(state, settings, token, actor, input, runActor) {
   const allowance = state.reserveApify(settings.monthlyCapUsd, settings.perRunCapUsd);
-  if (!allowance) throw new Error('Apify monthly cap reached. Increase it in Events to resume scans.');
+  if (!allowance) throw new Error('Apify monthly cap reached. Review it in Config before another run.');
   try {
     const result = await runActor(actor, input, { token, maxChargeUsd: settings.perRunCapUsd });
     state.settleApify(allowance, result.costUsd);
@@ -102,25 +136,50 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
   const jobsDue = due('last_linkedin_jobs_attempt', settings.jobsEnabled, settings.jobIntervalMinutes);
   const postsDue = due('last_linkedin_posts_attempt', settings.postsEnabled, settings.postIntervalMinutes);
   if (!jobsDue && !postsDue) return summary;
-  if (!token) { summary.warnings.push('Set your Apify token in Events before enabling LinkedIn scans.'); return summary; }
+  if (!token) { summary.warnings.push('Set your Apify token in Config before enabling LinkedIn scans.'); return summary; }
   const tasks = [];
   if (jobsDue) tasks.push((async () => {
     state.set('last_linkedin_jobs_attempt', now());
     const input = {
       ...(settings.jobSearchUrls.length ? { urls: settings.jobSearchUrls } : { keywords: settings.jobKeywords, location: settings.jobLocation }),
       datePosted: settings.jobDatePosted, limitPerSource: settings.jobLimit,
-      scrapeCompany: false, splitByLocation: false, autoConvertToAiSearch: true,
+      under10Applicants: settings.jobUnder10Applicants,
+      companyIds: settings.jobCompanyIds,
+      scrapeCompany: false, splitByLocation: settings.jobSplitIreland,
+      ...(settings.jobSplitIreland ? { splitCountry: 'IE' } : {}),
+      autoConvertToAiSearch: true,
     };
     const items = await paid(state, settings, token, 'curious_coder/linkedin-jobs-scraper', input, runActor);
-    const jobs = items.map(item => normalizeJob(item, new Date(now()).toISOString())).filter(Boolean);
+    const { isAggregatorUrl } = await import(pathToFileURL(join(config.careerOps, 'url-key.mjs')).href);
+    const jobs = items.map(item => normalizeJob(item, new Date(now()).toISOString())).filter(Boolean).map(job => {
+      const apply = job.applyUrl && new URL(job.applyUrl);
+      const direct = apply && !isAggregatorUrl(apply.href) && apply.pathname !== '/'
+        && !/(?:^|\/)(?:login|signin|auth|search)(?:\/|$)/i.test(apply.pathname);
+      return { ...job, sourceUrl: job.url, url: direct ? job.applyUrl : job.url };
+    });
+    const careerOps = makeCareerOps(config);
+    const before = new Set((await careerOps.readPending()).map(job => canonicalJobUrl(job.url)));
     const scanModule = await import(pathToFileURL(join(config.careerOps, 'scan.mjs')).href);
-    await scanModule.appendToPipeline(jobs.map(({ jd, posterProfileUrl, posterName, capturedAt, applyUrl, source, ...row }) => row));
-    const status = state.get('linkedin_jobs_baseline') ? 'queued' : 'baseline';
+    const paths = { pipelinePath: join(config.dataRoot, 'data', 'pipeline.md'),
+      scanHistoryPath: join(config.dataRoot, 'data', 'scan-history.tsv'),
+      applicationsPath: join(config.dataRoot, 'data', 'applications.md') };
+    const { seen, identityPromotableUrls } = scanModule.loadSeenUrls({}, paths);
+    const unseen = jobs.filter(job => !scanModule.isOfferSeen(job, seen, identityPromotableUrls));
+    await scanModule.appendToPipeline(unseen.map(({ jd, posterProfileUrl, posterName, capturedAt, applyUrl,
+      companyLinkedinUrl, companyWebsite, source, postedAt, ...row }) => ({ ...row,
+      postedAt: postedAt ? Date.parse(postedAt) : undefined })), paths);
+    const after = new Set((await careerOps.readPending()).map(job => canonicalJobUrl(job.url)));
+    const details = await readLinkedinJobDetails(config.dataRoot);
     for (const job of jobs) {
-      summary.jobs += state.add(job, status, now());
+      const detail = { title: job.title, company: job.company, companyLinkedinUrl: job.companyLinkedinUrl,
+        companyWebsite: job.companyWebsite, posterProfileUrl: job.posterProfileUrl, posterName: job.posterName,
+        sourceUrl: job.sourceUrl, jobUrl: job.url, capturedAt: job.capturedAt };
+      details[job.url] = detail;
+      details[job.sourceUrl] = detail;
+      if (after.has(job.url) && !before.has(job.url)) summary.jobs += state.add(job, 'queued', now());
       state.attachJob(job);
     }
-    state.set('linkedin_jobs_baseline', now());
+    await atomicJson(detailsPath(config.dataRoot), details);
   })().catch(error => { summary.warnings.push(`LinkedIn jobs: ${clean(error.message, 180)}`); }));
   if (postsDue) tasks.push((async () => {
     state.set('last_linkedin_posts_attempt', now());
@@ -148,29 +207,53 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
   return summary;
 }
 
-export async function enrichTopJob({ config, state, telegram, now = Date.now, runActor = runPaidActor }) {
+export async function researchLinkedinJob({ config, state, jobUrl, companyName, kind, now = Date.now,
+  runActor = runPaidActor }) {
+  const url = canonicalJobUrl(jobUrl);
+  if (!url || !['company', 'poster'].includes(kind)) throw new Error('Choose a valid job and research action.');
   const settings = readLinkedinSettings(config.dataRoot);
-  if (!settings.profileEnabled) return false;
   const token = readApifyToken(config.dataRoot);
-  if (!token) return false;
-  const chosen = state.topProfileCandidate(settings.profilePercent, settings.profileMinScore, settings.profileMaxPerDay, now());
-  if (!chosen) return false;
-  const job = JSON.parse(chosen.payload);
-  if (!profileUrl(job.posterProfileUrl)) return false;
+  if (!token) throw new Error('Save an Apify token in Config first.');
+  const detail = savedForUrl(await readLinkedinJobDetails(config.dataRoot), url) ?? {};
+  if (kind === 'company') {
+    const companies = await readLinkedinCompanies(config.dataRoot);
+    const cached = savedForUrl(companies, url) ?? savedForUrl(companies, detail.sourceUrl);
+    if (cached) return { company: cached, cached: true };
+    const name = clean(detail.company || companyName, 150);
+    if (!companyUrl(detail.companyLinkedinUrl) && !name) throw new Error('This report has no company name to research.');
+    const items = await paid(state, settings, token, 'harvestapi/linkedin-company',
+      companyUrl(detail.companyLinkedinUrl) ? { companies: [detail.companyLinkedinUrl] } : { searches: [name] }, runActor);
+    const expectedUrl = companyUrl(detail.companyLinkedinUrl);
+    const target = (expectedUrl && items.find(item => companyUrl(item?.linkedinUrl) === expectedUrl))
+      ?? (name && items.find(item => clean(item?.name).toLowerCase() === name.toLowerCase()));
+    if (!target) throw new Error('No matching company details were returned. Check the company on LinkedIn.');
+    companies[url] = { name: clean(target.name, 150), linkedinUrl: companyUrl(target.linkedinUrl),
+      website: publicUrl(target.website), description: clean(target.description, 1200),
+      employeeCount: Number.isSafeInteger(target.employeeCount) ? target.employeeCount : null,
+      industries: Array.isArray(target.industries) ? target.industries.slice(0, 3).map(value => clean(value, 80)) : [],
+      checkedAt: new Date(now()).toISOString() };
+    await atomicJson(companiesPath(config.dataRoot), companies);
+    return { company: companies[url], cached: false };
+  }
+  const contacts = await readLinkedinContacts(config.dataRoot);
+  const cached = savedForUrl(contacts, url) ?? savedForUrl(contacts, detail.sourceUrl);
+  if (cached) return { contact: cached, cached: true };
+  const poster = profileUrl(detail.posterProfileUrl);
+  if (!poster) throw new Error('No job poster profile was captured for this role.');
+  const day = new Date(now()).toISOString().slice(0, 10);
+  const key = `profile_count:${day}`;
+  if (Number(state.get(key) ?? 0) >= settings.profileMaxPerDay) throw new Error('Today’s profile lookup limit is reached.');
   const items = await paid(state, settings, token, 'harvestapi/linkedin-profile-scraper', {
-    profileScraperMode: 'Profile details + email search ($10 per 1k)',
-    urls: [job.posterProfileUrl],
+    profileScraperMode: 'Profile details + email search ($10 per 1k)', urls: [poster],
   }, runActor);
-  const profile = items.find(item => profileUrl(item?.linkedinUrl) === profileUrl(job.posterProfileUrl)) ?? items[0];
+  const profile = items.find(item => profileUrl(item?.linkedinUrl) === poster);
+  if (!profile) throw new Error('No matching poster profile was returned. Check the profile on LinkedIn.');
   const foundEmail = profile?.email ?? profile?.emailAddress ?? profile?.emails?.[0];
   const email = typeof foundEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(foundEmail) ? foundEmail : null;
-  const contacts = await readLinkedinContacts(config.dataRoot);
-  contacts[job.url] = {
-    jobUrl: job.url, profileUrl: job.posterProfileUrl, name: clean(profile?.fullName || [profile?.firstName, profile?.lastName].filter(Boolean).join(' ') || job.posterName, 100),
-    email, checkedAt: new Date(now()).toISOString(),
-  };
+  contacts[url] = { jobUrl: url, profileUrl: poster,
+    name: clean(profile?.fullName || [profile?.firstName, profile?.lastName].filter(Boolean).join(' ') || detail.posterName, 100),
+    email, checkedAt: new Date(now()).toISOString() };
   await atomicJson(contactsPath(config.dataRoot), contacts);
-  state.markProfileEnriched(chosen.id, now());
-  if (email && telegram) await telegram.sendText(`${clean(job.title, 90)} · ${clean(job.company, 70)}\nContact: ${clean(contacts[job.url].name, 80)} · ${email}\n${job.url}`);
-  return true;
+  state.set(key, Number(state.get(key) ?? 0) + 1);
+  return { contact: contacts[url], cached: false };
 }

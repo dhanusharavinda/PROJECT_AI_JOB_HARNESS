@@ -192,7 +192,7 @@ test('dashboard overlay inserts the model settings and routes PDF through the ha
   const run = await readFile(paths.nativeRunPath, 'utf8');
   const store = await readFile(paths.jobStorePath, 'utf8');
   assert.match(config, /import \{ TailoringProviderPanel \} from "@\/components\/tailoring-provider-panel";\r\n/);
-  assert.match(config, /<TailoringProviderPanel \/>\r\n        <JobSettingsPanel \/>\r\n        <ProjectBank \/>\r\n        <ReferralContacts \/>\r\n      <\/div>\r\n      <ConfigForm \/>/);
+  assert.match(config, /<TailoringProviderPanel \/>\r\n        <JobSettingsPanel \/>\r\n        <ProjectBank \/>\r\n        <ReferralContacts \/>\r\n        <LinkedinSettingsPanel \/>\r\n      <\/div>\r\n      <ConfigForm \/>/);
   assert.match(run, /import \{ runHarnessTailoring \} from "@\/lib\/harness-tailoring-route"/);
   assert.match(run, /if \(!input \|\| \(kind !== "pdf" && !requestedCliId\)\)/);
   assert.match(run, /if \(kind === "pdf"\) return runHarnessTailoring\(\{ input, signal: req\.signal, root: userData, findReportFile \}\);\n  if \(!requestedCliId\)/);

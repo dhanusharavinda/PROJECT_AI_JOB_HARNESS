@@ -1,0 +1,149 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+
+type Settings = {
+  jobsEnabled: boolean; jobKeywords: string; jobLocation: string; jobSearchUrls: string[];
+  jobDatePosted: string; jobLimit: number; jobIntervalMinutes: number;
+  jobUnder10Applicants: boolean; jobCompanyIds: string[]; jobSplitIreland: boolean;
+  postsEnabled: boolean; postQueries: string[]; postAuthorUrls: string[]; postAuthorCompanies: string[];
+  postRequiredPhrases: string[]; postExcludePhrases: string[]; postPostedLimit: string;
+  postMaxPerQuery: number; postIntervalMinutes: number;
+  profileMaxPerDay: number; perRunCapUsd: number; monthlyCapUsd: number;
+};
+
+const field = "mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50";
+const label = "block text-sm font-medium text-foreground";
+const lines = (value: string) => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+const listKeys = ["jobSearchUrls", "jobCompanyIds", "postQueries", "postAuthorUrls",
+  "postAuthorCompanies", "postRequiredPhrases", "postExcludePhrases"] as const;
+type ListKey = typeof listKeys[number];
+const textFields = (settings: Settings) => Object.fromEntries(
+  listKeys.map(key => [key, settings[key].join("\n")]),
+) as Record<ListKey, string>;
+
+export function LinkedinSettingsPanel() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [listText, setListText] = useState<Partial<Record<ListKey, string>>>({});
+  const [tokenSet, setTokenSet] = useState(false);
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/linkedin-discovery", { signal: controller.signal, cache: "no-store" })
+      .then(async response => { if (!response.ok) throw new Error(); return response.json(); })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setSettings(result.settings); setListText(textFields(result.settings)); setTokenSet(result.tokenSet);
+        if (result.repair) setError("Saved LinkedIn settings need repair. Review the fields and save again.");
+      }).catch(() => { if (!controller.signal.aborted) setError("Could not load LinkedIn settings. Refresh Config."); });
+    return () => controller.abort();
+  }, []);
+
+  function edit<K extends keyof Settings>(key: K, value: Settings[K]) {
+    setSettings(current => current && ({ ...current, [key]: value })); setMessage(""); setError("");
+  }
+  function editLines(key: ListKey, value: string) {
+    setListText(current => ({ ...current, [key]: value })); setMessage(""); setError("");
+  }
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (!settings) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const nextSettings = { ...settings };
+      for (const key of listKeys) nextSettings[key] = lines(listText[key] ?? settings[key].join("\n"));
+      const response = await fetch("/api/linkedin-discovery", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save", settings: nextSettings, token }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Could not save LinkedIn settings.");
+      setSettings(result.settings); setListText(textFields(result.settings)); setTokenSet(result.tokenSet); setToken("");
+      setMessage(result.tokenSet ? "LinkedIn settings and Apify token saved." : "LinkedIn settings saved. Add a token to run paid searches.");
+    } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not save LinkedIn settings."); }
+    finally { setBusy(false); }
+  }
+
+  async function testToken() {
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const response = await fetch("/api/linkedin-discovery", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "test-token" }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Could not connect to Apify.");
+      setMessage("Apify token connected. No actor was run and no credits were spent.");
+    } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not connect to Apify."); }
+    finally { setBusy(false); }
+  }
+
+  return <section id="linkedin-settings" aria-labelledby="linkedin-settings-heading" className="mt-8 border-t border-border pt-6">
+    <h2 id="linkedin-settings-heading" className="font-display text-xl text-foreground">LinkedIn discovery</h2>
+    <p className="mt-1 text-sm text-muted">Configure paid Apify sources here. New jobs join the Career Ops Pipeline inbox. Hiring posts appear in Explore.</p>
+    {!settings ? <p className="mt-4 text-sm text-muted">Loading LinkedIn settings…</p> : <form onSubmit={save} className="mt-5 space-y-7">
+      <div className="space-y-3 border-b border-border pb-6">
+        <label className={label}>Apify API token <span className="font-normal text-muted">({tokenSet ? "saved" : "not saved"})</span>
+          <input className={field} type="password" autoComplete="off" value={token} placeholder={tokenSet ? "Leave blank to keep saved token" : "apify_api_..."} onChange={event => setToken(event.target.value)} /></label>
+        <p className="text-xs text-muted">Find it in Apify Console, Settings, API &amp; Integrations. It is saved on this PC, outside Git and browser storage.</p>
+        <Button type="button" variant="outline" disabled={busy || !tokenSet} onClick={() => void testToken()}>Test saved token, no charge</Button>
+      </div>
+
+      <fieldset disabled={busy} className="space-y-4 border-b border-border pb-6">
+        <legend className="font-semibold text-foreground">LinkedIn jobs</legend>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobsEnabled} onChange={event => edit("jobsEnabled", event.target.checked)} /> Include LinkedIn jobs in Pipeline</label>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className={label}>Search terms<input className={field} value={settings.jobKeywords} onChange={event => edit("jobKeywords", event.target.value)} /></label>
+          <label className={label}>Location<input className={field} value={settings.jobLocation} onChange={event => edit("jobLocation", event.target.value)} /></label>
+          <label className={label}>Posted within<select className={field} value={settings.jobDatePosted} onChange={event => edit("jobDatePosted", event.target.value)}><option value="past24Hours">24 hours</option><option value="pastWeek">Week</option><option value="pastMonth">Month</option><option value="anyTime">Any time</option></select></label>
+          <label className={label}>Results per search<input className={field} type="number" min={1} max={50} value={settings.jobLimit} onChange={event => edit("jobLimit", event.target.valueAsNumber)} /></label>
+          <label className={label}>Check interval (minutes)<input className={field} type="number" min={30} max={1440} value={settings.jobIntervalMinutes} onChange={event => edit("jobIntervalMinutes", event.target.valueAsNumber)} /></label>
+        </div>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobUnder10Applicants} onChange={event => edit("jobUnder10Applicants", event.target.checked)} /> Only jobs with fewer than 10 applicants</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobSplitIreland} onChange={event => edit("jobSplitIreland", event.target.checked)} /> Search Irish cities separately (more coverage and potential cost)</label>
+        <details className="space-y-3 rounded-md border border-border p-3"><summary className="cursor-pointer text-sm font-medium">More LinkedIn job filters</summary>
+          <div className="mt-3 space-y-3">
+            <label className={label}>Company IDs, one per line<textarea className={field} rows={2} value={listText.jobCompanyIds ?? ""} onChange={event => editLines("jobCompanyIds", event.target.value)} /></label>
+            <label className={label}>LinkedIn Jobs search URLs, one per line<textarea className={field} rows={3} value={listText.jobSearchUrls ?? ""} onChange={event => editLines("jobSearchUrls", event.target.value)} /></label>
+            <p className="text-xs text-muted">Search URLs override the fields above. Set applicant count, company or Easy Apply filters in the URL itself when using this option.</p>
+          </div>
+        </details>
+      </fieldset>
+
+      <fieldset disabled={busy} className="space-y-4 border-b border-border pb-6">
+        <legend className="font-semibold text-foreground">LinkedIn hiring posts</legend>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postsEnabled} onChange={event => edit("postsEnabled", event.target.checked)} /> Search recruiter and hiring posts</label>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className={label}>Search queries, one per line<textarea className={field} rows={4} value={listText.postQueries ?? ""} onChange={event => editLines("postQueries", event.target.value)} /></label>
+          <label className={label}>Author companies, one per line<textarea className={field} rows={4} value={listText.postAuthorCompanies ?? ""} onChange={event => editLines("postAuthorCompanies", event.target.value)} /></label>
+          <label className={label}>Author profile or company URLs<textarea className={field} rows={3} value={listText.postAuthorUrls ?? ""} onChange={event => editLines("postAuthorUrls", event.target.value)} /></label>
+          <label className={label}>Hiring phrases to keep<textarea className={field} rows={3} value={listText.postRequiredPhrases ?? ""} onChange={event => editLines("postRequiredPhrases", event.target.value)} /></label>
+          <label className={label}>Phrases to exclude<textarea className={field} rows={3} value={listText.postExcludePhrases ?? ""} onChange={event => editLines("postExcludePhrases", event.target.value)} /></label>
+          <div className="space-y-4">
+            <label className={label}>Posted within<select className={field} value={settings.postPostedLimit} onChange={event => edit("postPostedLimit", event.target.value)}><option value="1h">1 hour</option><option value="24h">24 hours</option><option value="week">Week</option><option value="month">Month</option></select></label>
+            <label className={label}>Posts per query<input className={field} type="number" min={1} max={50} value={settings.postMaxPerQuery} onChange={event => edit("postMaxPerQuery", event.target.valueAsNumber)} /></label>
+            <label className={label}>Check interval (minutes)<input className={field} type="number" min={30} max={1440} value={settings.postIntervalMinutes} onChange={event => edit("postIntervalMinutes", event.target.valueAsNumber)} /></label>
+          </div>
+        </div>
+        <p className="text-xs text-muted">Posts use text filters and appear in Explore. Open a post to check its job link before adding it to Pipeline.</p>
+      </fieldset>
+
+      <fieldset disabled={busy} className="space-y-4">
+        <legend className="font-semibold text-foreground">On-demand research and spending</legend>
+        <p className="text-xs text-muted">Company research and job poster email lookup run only from an evaluated Pipeline job when you press a research button.</p>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <label className={label}>Poster lookups per day<input className={field} type="number" min={1} max={20} value={settings.profileMaxPerDay} onChange={event => edit("profileMaxPerDay", event.target.valueAsNumber)} /></label>
+          <label className={label}>Maximum per Apify run, USD<input className={field} type="number" min={0.01} max={5} step={0.01} value={settings.perRunCapUsd} onChange={event => edit("perRunCapUsd", event.target.valueAsNumber)} /></label>
+          <label className={label}>Monthly harness cap, USD<input className={field} type="number" min={0.01} max={200} step={0.01} value={settings.monthlyCapUsd} onChange={event => edit("monthlyCapUsd", event.target.valueAsNumber)} /></label>
+        </div>
+      </fieldset>
+      <div className="flex flex-wrap items-center gap-3"><Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save LinkedIn settings"}</Button>
+        <Link href="/explore" className="text-sm font-medium text-brand-text hover:underline">View discovery in Explore</Link></div>
+      {message && <p role="status" className="text-sm text-muted">{message}</p>}
+    </form>}
+    {error && <p role="alert" className="mt-3 text-sm text-red-700 dark:text-rose-300">{error}</p>}
+  </section>;
+}

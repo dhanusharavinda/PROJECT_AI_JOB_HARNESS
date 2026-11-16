@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { canonicalJobUrl } from './state.mjs';
 import { intervalFor } from './job-settings.mjs';
-import { scanLinkedinSources, enrichTopJob } from './linkedin-discovery.mjs';
+import { scanLinkedinSources } from './linkedin-discovery.mjs';
 
 const minute = 60_000;
 
@@ -26,7 +26,7 @@ async function checkPdf(pdf, dataRoot) {
 }
 
 export async function runTick({ config, state, careerOps, telegram, gmail, scanOnly = false, scheduled = false, now = Date.now }) {
-  const summary = { discovered: 0, baseline: 0, linkedinJobs: 0, hiringPosts: 0, profiles: 0, prepared: 0, delivered: 0, review: 0, skipped: 0, problems: [], warnings: [] };
+  const summary = { discovered: 0, baseline: 0, linkedinJobs: 0, hiringPosts: 0, prepared: 0, delivered: 0, review: 0, skipped: 0, problems: [], warnings: [] };
   if (!state.acquire('tick')) return { ...summary, busy: true };
   const record = (job, status) => {
     const added = state.add(job, status, now());
@@ -160,14 +160,8 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
             state.result(row.id, { ...result, status: 'delivery' });
             summary.prepared++;
             await sendDocuments(row, result);
-            try { summary.profiles += Number(await enrichTopJob({ config, state, telegram, now })); }
-            catch (error) { summary.warnings.push(`Profile lookup: ${oneLine(error.message)}`); }
           } else {
             state.result(row.id, result);
-            if (result.status === 'matched') {
-              try { summary.profiles += Number(await enrichTopJob({ config, state, telegram, now })); }
-              catch (error) { summary.warnings.push(`Profile lookup: ${oneLine(error.message)}`); }
-            }
             if (result.status === 'review' || result.status === 'skip') {
               summary[result.status === 'review' ? 'review' : 'skipped']++;
             }

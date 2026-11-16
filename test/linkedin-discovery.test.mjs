@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPaidActor } from '../src/apify-client.mjs';
-import { normalizeJob, normalizePost } from '../src/linkedin-discovery.mjs';
-import { linkedinDefaults, validateLinkedinSettings } from '../src/linkedin-settings.mjs';
+import { normalizeJob, normalizePost, researchLinkedinJob, scanLinkedinSources, readLinkedinJobDetails } from '../src/linkedin-discovery.mjs';
+import { linkedinDefaults, validateLinkedinSettings, writeApifyToken, readApifyToken, writeLinkedinSettings } from '../src/linkedin-settings.mjs';
 import { openState } from '../src/state.mjs';
 
 test('Apify actor starts with a charge ceiling and reads only the chosen run dataset', async () => {
@@ -56,4 +56,81 @@ test('only verifiable Irish jobs and hiring posts are retained', () => {
   assert.equal(normalizePost({ id: 'p2', linkedinUrl: 'https://www.linkedin.com/posts/example-course-123',
     content: 'Hiring webinar course', author: {} }, linkedinDefaults), null);
   assert.equal(validateLinkedinSettings({ ...linkedinDefaults, monthlyCapUsd: 0.05 }), null);
+  assert.equal(validateLinkedinSettings({ ...linkedinDefaults, jobUnder10Applicants: true, jobCompanyIds: ['12345'] }).jobUnder10Applicants, true);
+  assert.equal(validateLinkedinSettings({ ...linkedinDefaults, jobCompanyIds: ['not-an-id'] }), null);
+});
+
+test('Apify token saves privately, and company research runs only when requested', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-research-'));
+  const state = openState(join(dir, 'state'));
+  const url = 'https://www.linkedin.com/jobs/view/1234567890';
+  const calls = [];
+  try {
+    writeApifyToken(dir, 'apify_api_abcdefghijklmnop');
+    assert.equal(readApifyToken(dir), 'apify_api_abcdefghijklmnop');
+    mkdirSync(join(dir, '.harness'), { recursive: true });
+    writeFileSync(join(dir, '.harness', 'linkedin-job-details.json'), JSON.stringify({ [url]: {
+      company: 'Example AI', companyLinkedinUrl: 'https://www.linkedin.com/company/example-ai',
+      posterProfileUrl: 'https://www.linkedin.com/in/example-recruiter', posterName: 'Example Recruiter',
+    } }));
+    const config = { dataRoot: dir };
+    const runActor = async (actor, input) => {
+      calls.push({ actor, input });
+      if (actor === 'harvestapi/linkedin-company') return { items: [{ name: 'Example AI',
+        linkedinUrl: 'https://www.linkedin.com/company/example-ai', website: 'https://example.ai',
+        description: 'AI company', employeeCount: 20, industries: ['Software'] }], costUsd: 0.01 };
+      return { items: [{ linkedinUrl: 'https://www.linkedin.com/in/example-recruiter',
+        fullName: 'Example Recruiter', email: 'recruiter@example.ai' }], costUsd: 0.01 };
+    };
+    assert.equal(calls.length, 0);
+    const company = await researchLinkedinJob({ config, state, jobUrl: url, kind: 'company', runActor });
+    assert.equal(company.company.website, 'https://example.ai/');
+    assert.equal(calls[0].actor, 'harvestapi/linkedin-company');
+    assert.deepEqual(calls[0].input, { companies: ['https://www.linkedin.com/company/example-ai'] });
+    assert.equal((await researchLinkedinJob({ config, state, jobUrl: url, kind: 'company', runActor })).cached, true);
+    const contact = await researchLinkedinJob({ config, state, jobUrl: url, kind: 'poster', runActor });
+    assert.equal(contact.contact.email, 'recruiter@example.ai');
+    assert.equal(calls.length, 2);
+    await assert.rejects(researchLinkedinJob({ config, state, jobUrl: 'https://example.ai/jobs/other',
+      companyName: 'Other Company', kind: 'company', runActor: async () => ({ items: [{ error: 'Not found' }], costUsd: 0.01 }) }),
+    /No matching company details/);
+  } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('LinkedIn jobs use the existing Pipeline admission and queue only new rows', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-linkedin-inbox-'));
+  const state = openState(join(dir, 'state'));
+  const input = [];
+  let applyUrl;
+  try {
+    writeApifyToken(dir, 'apify_api_abcdefghijklmnop');
+    writeLinkedinSettings(dir, { ...linkedinDefaults, jobsEnabled: true, jobUnder10Applicants: true,
+      jobCompanyIds: ['12345'] });
+    const config = { dataRoot: dir, careerOps: join(process.cwd(), 'private', 'career-ops') };
+    const runActor = async (actor, options) => {
+      input.push(options);
+      assert.equal(actor, 'curious_coder/linkedin-jobs-scraper');
+      return { items: [{ link: 'https://www.linkedin.com/jobs/view/1234567890', title: 'AI Engineer',
+        companyName: 'Example AI', location: 'Galway, Ireland', postedAt: '2026-11-16', applyUrl,
+        descriptionText: 'Responsibilities: Build AI systems in Galway. '.repeat(12) }], costUsd: 0.01 };
+    };
+    const first = await scanLinkedinSources({ config, state, runActor, force: true });
+    const second = await scanLinkedinSources({ config, state, runActor, force: true });
+    assert.deepEqual(first.warnings, []);
+    assert.equal(first.jobs, 1);
+    assert.equal(second.jobs, 0);
+    assert.equal(input[0].under10Applicants, true);
+    assert.deepEqual(input[0].companyIds, ['12345']);
+    const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf8');
+    assert.equal(pipeline.match(/https:\/\/www\.linkedin\.com\/jobs\/view\/1234567890/g)?.length, 1);
+    applyUrl = 'https://job-boards.greenhouse.io/example/jobs/1234';
+    writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n\n## Pending\n\n- [ ] ' + applyUrl + ' | Example AI | AI Engineer | Galway, Ireland\n');
+    const third = await scanLinkedinSources({ config, state, runActor, force: true });
+    assert.deepEqual(third.warnings, []);
+    assert.equal(third.jobs, 0);
+    assert.equal(readFileSync(join(dir, 'data', 'pipeline.md'), 'utf8').includes('linkedin.com'), false);
+    const details = await readLinkedinJobDetails(dir);
+    assert.equal(details[applyUrl].sourceUrl, 'https://www.linkedin.com/jobs/view/1234567890');
+    assert.equal(details['https://www.linkedin.com/jobs/view/1234567890'].jobUrl, applyUrl);
+  } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
 });

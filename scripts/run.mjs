@@ -8,13 +8,13 @@ import { runTick } from '../src/worker.mjs';
 import { installDashboardOverlay } from '../src/install-dashboard-overlay.mjs';
 import { providerSettings } from '../src/model-provider.mjs';
 import { readJobSettings } from '../src/job-settings.mjs';
-import { scanLinkedinSources } from '../src/linkedin-discovery.mjs';
+import { scanLinkedinSources, researchLinkedinJob } from '../src/linkedin-discovery.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
 async function main() {
   if (command === 'help') {
-    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | linkedin-once | linkedin-due | gmail-once | eventbrite-once | test-telegram');
+    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | linkedin-once | linkedin-due | linkedin-research <company|poster> <job URL> <company name> | gmail-once | eventbrite-once | test-telegram');
     return;
   }
 
@@ -81,6 +81,14 @@ async function main() {
 
   const state = openState(config.stateDir);
   try {
+    if (command === 'linkedin-research') {
+      if (!state.acquire('tick')) throw new Error('The worker is busy. Retry this lookup shortly.');
+      try {
+        const [, , , kind, url, companyName] = process.argv;
+        console.log(JSON.stringify(await researchLinkedinJob({ config, state, kind, jobUrl: url, companyName })));
+      } finally { state.release('tick'); }
+      return;
+    }
     if (command === 'linkedin-once' || command === 'linkedin-due') {
       if (!state.acquire('tick')) throw new Error('The worker is already running. Retry after this tick.');
       try { console.log(JSON.stringify(await scanLinkedinSources({ config, state, force: command === 'linkedin-once' }))); }

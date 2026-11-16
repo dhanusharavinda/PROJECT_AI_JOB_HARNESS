@@ -3,6 +3,7 @@ const actorIds = new Set([
   'curious_coder/linkedin-jobs-scraper',
   'harvestapi/linkedin-post-search',
   'harvestapi/linkedin-profile-scraper',
+  'harvestapi/linkedin-company',
 ]);
 
 async function request(path, token, options = {}, fetcher = fetch) {

@@ -198,10 +198,26 @@ function installJobControls(source) {
     configPagePath,
   ).replace(/^(\s*)<TailoringProviderPanel \/>$(?!\r?\n\s*<JobSettingsPanel)/m,
     '$1<TailoringProviderPanel />' + newline + '        <JobSettingsPanel />' + newline + '        <ProjectBank />');
-  if (configured.includes('<ReferralContacts />')) return configured;
-  return configured.replace('import { ProjectBank } from "@/components/project-bank";',
+  const withReferrals = configured.includes('<ReferralContacts />') ? configured : configured.replace('import { ProjectBank } from "@/components/project-bank";',
     'import { ProjectBank } from "@/components/project-bank";' + newline + 'import { ReferralContacts } from "@/components/referral-contacts";')
     .replace('<ProjectBank />', '<ProjectBank />' + newline + '        <ReferralContacts />');
+  if (withReferrals.includes('<LinkedinSettingsPanel />')) return withReferrals;
+  return withReferrals.replace('import { ReferralContacts } from "@/components/referral-contacts";',
+    'import { ReferralContacts } from "@/components/referral-contacts";' + newline + 'import { LinkedinSettingsPanel } from "@/components/linkedin-settings-panel";')
+    .replace('<ReferralContacts />', '<ReferralContacts />' + newline + '        <LinkedinSettingsPanel />');
+}
+
+function installLinkedinExplore(source) {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const withImport = source.includes('import { LinkedinPostsFeed }') ? source : source.replace(
+    'import { ExplorerView } from "@/components/explore/explorer-view";',
+    'import { ExplorerView } from "@/components/explore/explorer-view";' + newline
+      + 'import { LinkedinPostsFeed } from "@/components/linkedin-discovery-panel";');
+  if (withImport.includes('<LinkedinPostsFeed />')) return withImport;
+  return withImport.replace(
+    /^(\s*)<ExplorerView seed=\{seed\} inboxUrls=\{snap\.inboxUrls\} evaluated=\{snap\.evaluated\} rootExists=\{rootExists\} \/>$/m,
+    '$1<main>' + newline + '$1  <ExplorerView seed={seed} inboxUrls={snap.inboxUrls} evaluated={snap.evaluated} rootExists={rootExists} />'
+      + newline + '$1  <LinkedinPostsFeed />' + newline + '$1</main>');
 }
 
 function installModelTailoring(source) {
@@ -294,11 +310,11 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
   ];
   if (overlayDir === defaultOverlayDir) transforms.push([todayPath, installSearchEntry], [portalsPagePath, installPortalsEditor],
     [pdfButtonPath, installProjectPicker],
-    [explorePagePath, contents => replaceAnchor(replaceAnchor(contents,
+    [explorePagePath, contents => installLinkedinExplore(replaceAnchor(replaceAnchor(contents,
       'export default function ExplorePage() {',
       'export default async function ExplorePage({ searchParams }: { searchParams: Promise<{ profile?: string }> }) {', explorePagePath),
       'seed = seedExploreFilters();',
-      'seed = seedExploreFilters((await searchParams).profile === "1");', explorePagePath)]);
+      'seed = seedExploreFilters((await searchParams).profile === "1");', explorePagePath))]);
   const managedPaths = new Set(['lib/nav-items.ts', 'app/layout.tsx', ...transforms.map(([name]) => name)]);
   for (const name of (await filesUnder(source)).sort()) {
     if (owned.has(name) || managedPaths.has(name)) {

@@ -33,14 +33,25 @@ export async function POST(request: Request) {
   if (body?.action === "save") {
     const settings = validateLinkedinSettings(body.settings);
     if (!settings) return Response.json({ error: "Check search URLs, queries, intervals and spending limits." }, { status: 400, headers });
-    if (body.token && !/^apify_api_[A-Za-z0-9_-]{20,}$/.test(body.token.trim())) {
-      return Response.json({ error: "Enter a valid Apify API token." }, { status: 400, headers });
+    if (body.token && !/^apify_api_[A-Za-z0-9_-]{12,500}$/.test(body.token.trim())) {
+      return Response.json({ error: "Paste a complete Apify API token from API & Integrations." }, { status: 400, headers });
     }
     try {
-      atomicWrite(join(careerOpsRoot(), ".harness", "linkedin-settings.json"), JSON.stringify(settings, null, 2) + "\n");
       if (body.token) writeApifyToken(careerOpsRoot(), body.token);
+      atomicWrite(join(careerOpsRoot(), ".harness", "linkedin-settings.json"), JSON.stringify(settings, null, 2) + "\n");
       return Response.json({ settings, tokenSet: Boolean(readApifyToken(careerOpsRoot())) }, { headers });
     } catch { return Response.json({ error: "Could not save LinkedIn discovery settings." }, { status: 500, headers }); }
+  }
+  if (body?.action === "test-token") {
+    const token = readApifyToken(careerOpsRoot());
+    if (!token) return Response.json({ error: "Save the Apify token in Config first." }, { status: 400, headers });
+    try {
+      const response = await fetch("https://api.apify.com/v2/users/me", {
+        headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) return Response.json({ error: response.status === 401 ? "Apify rejected this token. Create or rotate it in Apify Console." : `Apify returned HTTP ${response.status}.` }, { status: 400, headers });
+      return Response.json({ connected: true }, { headers });
+    } catch { return Response.json({ error: "Could not reach Apify. Check your network and try again." }, { status: 502, headers }); }
   }
   if (body?.action === "scan") {
     const root = process.env.CAREER_OPS_HARNESS_ROOT;

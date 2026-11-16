@@ -3,7 +3,6 @@ import { connection } from "next/server";
 import { PageFrame } from "@/components/page-frame";
 import { readCalendar, readCalendarExport } from "@/lib/hermes-events.mjs";
 import { EventsCalendar, type CalendarData } from "./events-calendar";
-import { LinkedinDiscoveryPanel } from "@/components/linkedin-discovery-panel";
 
 export const metadata: Metadata = { title: "Events | career-ops" };
 
@@ -25,7 +24,6 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
         <p className="mt-1.5 text-sm text-muted">AI, careers and hackathons in Dublin time.</p>
       </header>
       <EventsCalendar key={initialEvent ?? "calendar"} data={{ ...calendar, hasExport: Boolean(exportFile) } as CalendarData} today={today} initialEvent={initialEvent} />
-      <LinkedinDiscoveryPanel />
     </PageFrame>
   );
 }

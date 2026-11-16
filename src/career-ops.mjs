@@ -357,7 +357,8 @@ export function makeCareerOps(config, execute = run) {
   async function resolveEmployer(job, helpers) {
     const original = postingUrl(job.url);
     if (!original) return { status: 'review', reason: 'The posting URL is invalid.' };
-    if (job.source === 'apify-linkedin-job' && job.jd) return { job };
+    if (job.source === 'apify-linkedin-job' && job.jd) return { job,
+      originalUrl: job.sourceUrl && job.sourceUrl !== job.url ? job.sourceUrl : undefined };
     if (!helpers.isAggregatorUrl(job.url)) return { job };
     if (!helpers.linkedInJobId(original)) {
       return { status: 'review', reason: 'Provide a direct employer link for this job-board posting.' };
