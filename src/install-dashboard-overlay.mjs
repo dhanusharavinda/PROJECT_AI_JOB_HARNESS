@@ -15,6 +15,41 @@ const todayPath = 'components/home/today-dashboard.tsx';
 const portalsPagePath = 'app/portals/page.tsx';
 const explorePagePath = 'app/explore/page.tsx';
 const pdfButtonPath = 'components/generate-pdf-button.tsx';
+const pipelinePagePath = 'app/pipeline/page.tsx';
+const assistantRoutePath = 'app/api/assistant/route.ts';
+const spawnCliPath = 'lib/spawn-cli.mjs';
+
+function installAssistantRoute(source) {
+  if (source.includes('return runHarnessAssistant({ root: careerOpsRoot()')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  let result = replaceAnchor(source, 'import { pathToFileURL } from "node:url";',
+    'import { pathToFileURL } from "node:url";' + newline + 'import { runHarnessAssistant } from "@/lib/harness-assistant-route";', assistantRoutePath);
+  const anchor = '  const substitution = cliSubstitutionNotice(resolved);';
+  return replaceAnchor(result, anchor, anchor + newline
+    + '  if (cliId === "codex") return runHarnessAssistant({ root: careerOpsRoot(), binPath, signal: req.signal, message, history: body.history, pageContext, substitution, setup: doctorState(), personalization: await personalizationGeneric() });', assistantRoutePath);
+}
+
+function installCliStdin(source) {
+  if (source.includes('finishHarnessCliInput(child, transport.input)')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  let result = replaceAnchor(source, 'import { spawn } from "node:child_process";',
+    'import { spawn } from "node:child_process";' + newline + 'import { prepareHarnessCliInput, finishHarnessCliInput } from "./harness-assistant-input.mjs";', spawnCliPath);
+  const anchor = '  const { args: fencedArgs } = fenceArgs({ ...fencing, args });';
+  result = replaceAnchor(result, anchor, anchor + newline + '  const transport = prepareHarnessCliInput(fencing.cliId, fencedArgs);', spawnCliPath);
+  result = replaceAnchor(result, 'prepareCliLaunch(binPath, fencedArgs)', 'prepareCliLaunch(binPath, transport.args)', spawnCliPath);
+  return replaceAnchor(result, '  child.stdin?.end();', '  finishHarnessCliInput(child, transport.input);', spawnCliPath);
+}
+
+function installKanban(source) {
+  if (source.includes('if (view !== "table") return <Suspense><JobKanban /></Suspense>;')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  let result = replaceAnchor(source, 'import { PipelineView } from "@/components/pipeline-view";',
+    'import { PipelineView } from "@/components/pipeline-view";' + newline + 'import { JobKanban } from "@/components/job-kanban";', pipelinePagePath);
+  result = replaceAnchor(result, 'Promise<{ tab?: string | string[] }>', 'Promise<{ tab?: string | string[]; view?: string }>', pipelinePagePath);
+  return replaceAnchor(result, '  const { tab } = await searchParams;',
+    '  const { tab, view } = await searchParams;' + newline
+    + '  if (view !== "table") return <Suspense><JobKanban /></Suspense>;', pipelinePagePath);
+}
 
 async function readOptional(path) {
   try {
@@ -171,6 +206,12 @@ function installPortalsEditor(source) {
 
 function installProjectPicker(source) {
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  // This component's n is the tracker-row selector used by generation and
+  // CV Studio. Resolve its document through that row as well, rather than
+  // treating the same digits as an unrelated report number.
+  source = replaceAnchor(source,
+    '  const viewHref = `/api/cv-pdf?n=${encodeURIComponent(n)}&company=${encodeURIComponent(company)}`;',
+    '  const viewHref = `/api/cv-pdf?application=${encodeURIComponent(n)}`;', pdfButtonPath);
   const anchor = 'import { pipelineQuery } from "@/lib/pipeline-navigation.mjs";';
   const configured = source.includes('import { ProjectPicker }') ? source
     : replaceAnchor(source, anchor, anchor + newline + 'import { ProjectPicker } from "@/components/project-picker";', pdfButtonPath)
@@ -290,7 +331,9 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
   const source = join(overlayDir, 'web');
   const owned = new Map([['lib/hermes-events.mjs', await readFile(join(overlayDir, 'events-data.mjs'), 'utf8')]]);
   owned.set('lib/harness-job-settings.mjs', await readFile(new URL('./job-settings.mjs', import.meta.url), 'utf8'));
+  owned.set('lib/harness-project-selection.mjs', (await readFile(new URL('./project-selection.mjs', import.meta.url), 'utf8')).replaceAll("'./job-settings.mjs'", "'./harness-job-settings.mjs'"));
   owned.set('lib/harness-linkedin-settings.mjs', await readFile(new URL('./linkedin-settings.mjs', import.meta.url), 'utf8'));
+  if (overlayDir === defaultOverlayDir) owned.set('lib/native-jd-archive.mjs', await readFile(join(careerOpsDir, 'lib', 'jd-archive-section.mjs'), 'utf8'));
   const transforms = [
     [explorePortalsPath, contents => {
       const installed = installExploreDefaults(contents);
@@ -309,6 +352,8 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
     [jobStorePath, installModelJobGate],
   ];
   if (overlayDir === defaultOverlayDir) transforms.push([todayPath, installSearchEntry], [portalsPagePath, installPortalsEditor],
+    [pipelinePagePath, installKanban],
+    [assistantRoutePath, installAssistantRoute], [spawnCliPath, installCliStdin],
     [pdfButtonPath, installProjectPicker],
     [explorePagePath, contents => installLinkedinExplore(replaceAnchor(replaceAnchor(contents,
       'export default function ExplorePage() {',
@@ -372,6 +417,16 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
   );
 
   const appliedHashes = new Map([[navPath, hash(changedNav)], [layoutPath, hash(changedLayout)]]);
+  if (overlayDir === defaultOverlayDir) {
+    const pdfPath = join(careerOpsDir, 'generate-pdf.mjs');
+    const before = await readFile(pdfPath, 'utf8');
+    const after = before.includes("resolve(workspaceRoot, '.harness', 'project-bank.txt')") ? before : replaceAnchor(before,
+      "sourcePaths: [resolve(workspaceRoot, 'cv.md'), resolve(workspaceRoot, 'article-digest.md')],",
+      "sourcePaths: [resolve(workspaceRoot, 'cv.md'), resolve(workspaceRoot, 'article-digest.md'), resolve(workspaceRoot, '.harness', 'project-bank.txt')],",
+      'generate-pdf.mjs');
+    appliedHashes.set('../../generate-pdf.mjs', hash(after));
+    if (before !== after) pendingWrites.set(pdfPath, after);
+  }
   if (nav !== changedNav) pendingWrites.set(join(src, navPath), changedNav);
   if (layout !== changedLayout) pendingWrites.set(join(src, layoutPath), changedLayout);
   for (const [name, transform] of transforms) {

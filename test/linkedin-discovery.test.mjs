@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPaidActor } from '../src/apify-client.mjs';
-import { normalizeJob, normalizePost, researchLinkedinJob, scanLinkedinSources, readLinkedinJobDetails } from '../src/linkedin-discovery.mjs';
+import { normalizeJob, normalizePost, researchLinkedinJob, scanLinkedinSources, readLinkedinJobDetails, linkedinJobInput, reclassifyLinkedinPosts } from '../src/linkedin-discovery.mjs';
 import { linkedinDefaults, validateLinkedinSettings, writeApifyToken, readApifyToken, writeLinkedinSettings } from '../src/linkedin-settings.mjs';
 import { openState } from '../src/state.mjs';
 
@@ -41,7 +41,7 @@ test('Apify reservations stop paid runs at the monthly ceiling and settle actual
   } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('only verifiable Irish jobs and hiring posts are retained', () => {
+test('only verifiable Irish jobs are admitted and valid posts remain available for classification', () => {
   const jd = 'Responsibilities: Build retrieval systems and evaluate language models. '.repeat(8);
   const base = { link: 'https://www.linkedin.com/jobs/view/AI-engineer-1234567890?trk=feed',
     title: 'AI Engineer', companyName: 'Example', location: 'Galway, Ireland', descriptionText: jd,
@@ -49,15 +49,39 @@ test('only verifiable Irish jobs and hiring posts are retained', () => {
   const job = normalizeJob(base);
   assert.equal(job.url, 'https://www.linkedin.com/jobs/view/1234567890');
   assert.equal(job.posterProfileUrl, 'https://www.linkedin.com/in/example-recruiter');
+  const enriched = normalizeJob({ ...base, postedAt: '2026-11-16T12:34:56Z', seniorityLevel: 'Entry level',
+    employmentType: 'Full-time', applicantsCount: '9' });
+  assert.equal(enriched.postedAt, '2026-11-16');
+  assert.equal(enriched.seniorityLevel, 'Entry level');
+  assert.equal(enriched.employmentType, 'Full-time');
+  assert.equal(enriched.applicantsCount, 9);
+  assert.equal(normalizeJob({ ...base, applicantsCount: 'Over 200' }).applicantsCount, null);
   assert.equal(normalizeJob({ ...base, location: 'London, UK' }), null);
   const post = normalizePost({ id: 'p1', linkedinUrl: 'https://www.linkedin.com/posts/example-job-123',
     content: 'We are hiring an AI Engineer in Galway', author: { name: 'Recruiter' } }, linkedinDefaults);
   assert.equal(post.authorName, 'Recruiter');
   assert.equal(normalizePost({ id: 'p2', linkedinUrl: 'https://www.linkedin.com/posts/example-course-123',
-    content: 'Hiring webinar course', author: {} }, linkedinDefaults), null);
+    content: 'Hiring webinar course', author: {} }, linkedinDefaults).content, 'Hiring webinar course');
   assert.equal(validateLinkedinSettings({ ...linkedinDefaults, monthlyCapUsd: 0.05 }), null);
   assert.equal(validateLinkedinSettings({ ...linkedinDefaults, jobUnder10Applicants: true, jobCompanyIds: ['12345'] }).jobUnder10Applicants, true);
   assert.equal(validateLinkedinSettings({ ...linkedinDefaults, jobCompanyIds: ['not-an-id'] }), null);
+});
+
+test('job preferences use supported actor fields and URL mode preserves URL locations', () => {
+  const settings = { ...linkedinDefaults, jobExperienceLevels: ['entry', 'mid'], jobSplitIreland: true };
+  const input = linkedinJobInput(settings);
+  assert.match(input.keywords, /entry level OR mid level/);
+  assert.equal(input.experience, undefined);
+  assert.equal(input.splitByLocation, true);
+  assert.equal(input.splitCountry, 'IE');
+  assert.equal(input.limitPerSource, settings.jobLimit);
+  const urlInput = linkedinJobInput({ ...settings, jobSearchUrls: ['https://www.linkedin.com/jobs/search/?location=Galway'] });
+  assert.equal(urlInput.keywords, undefined);
+  assert.equal(urlInput.datePosted, undefined);
+  assert.equal(urlInput.under10Applicants, undefined);
+  assert.equal(urlInput.splitByLocation, false);
+  assert.equal(urlInput.splitCountry, undefined);
+  assert.equal(validateLinkedinSettings({ ...linkedinDefaults, jobExperienceLevels: ['invented'] }), null);
 });
 
 test('Apify token saves privately, and company research runs only when requested', async () => {
@@ -133,4 +157,78 @@ test('LinkedIn jobs use the existing Pipeline admission and queue only new rows'
     assert.equal(details[applyUrl].sourceUrl, 'https://www.linkedin.com/jobs/view/1234567890');
     assert.equal(details['https://www.linkedin.com/jobs/view/1234567890'].jobUrl, applyUrl);
   } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post scans preserve all decisions, reuse cached AI output and persist source receipts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-linkedin-posts-'));
+  const state = openState(join(dir, 'state'));
+  let modelCalls = 0;
+  try {
+    writeApifyToken(dir, 'apify_api_abcdefghijklmnop');
+    writeLinkedinSettings(dir, { ...linkedinDefaults, postsEnabled: true, postAiEnabled: true,
+      postAiProvider: 'ollama', postAiModel: 'fixture:local' });
+    const runActor = async () => ({ costUsd: 0.01, items: [
+      { id: 'role', linkedinUrl: 'https://www.linkedin.com/posts/role', content: 'We are hiring an AI Engineer in Galway, Ireland.' },
+      { id: 'blog', linkedinUrl: 'https://www.linkedin.com/posts/blog', content: 'My blog about hiring trends in Ireland.' },
+      { id: 'unknown', linkedinUrl: 'https://www.linkedin.com/posts/unknown', content: 'We are hiring an AI Engineer. Contact us.' },
+    ] });
+    const runPostModel = async () => {
+      modelCalls++;
+      return JSON.stringify({ results: [
+        { id: 'role', intent: 'opening', location: 'ireland', city: 'Galway', hiringEvidence: 'We are hiring an AI Engineer', locationEvidence: 'in Galway, Ireland.', reason: 'Opening in Galway.' },
+        { id: 'blog', intent: 'not_opening', location: 'unknown', city: null, hiringEvidence: 'My blog about hiring trends', locationEvidence: '', reason: 'Blog.' },
+        { id: 'unknown', intent: 'opening', location: 'unknown', city: null, hiringEvidence: 'We are hiring an AI Engineer.', locationEvidence: '', reason: 'Location absent.' },
+      ] });
+    };
+    const config = { dataRoot: dir };
+    const first = await scanLinkedinSources({ config, state, runActor, runPostModel, force: true });
+    assert.deepEqual(first.warnings, []);
+    assert.equal(first.posts, 3);
+    assert.equal(first.postsAccepted, 1);
+    assert.equal(first.postsReview, 1);
+    assert.equal(first.postsRejected, 1);
+    const saved = JSON.parse(readFileSync(join(dir, '.harness', 'linkedin-posts.json'), 'utf8'));
+    assert.equal(saved.length, 3);
+    const receipt = JSON.parse(readFileSync(join(dir, '.harness', 'linkedin-scan-status.json'), 'utf8'));
+    assert.equal(receipt.posts.fetched, 3);
+    assert.equal(receipt.posts.completed, true);
+    assert.equal(receipt.jobs.attempted, false);
+    assert.ok(receipt.finishedAt);
+    await scanLinkedinSources({ config, state, runActor, runPostModel, force: true });
+    assert.equal(modelCalls, 1);
+  } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('saved-post recheck uses AI cache without Apify credentials, collection receipts or timers', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'career-ops-posts-recheck-'));
+  let calls = 0;
+  try {
+    writeLinkedinSettings(dir, { ...linkedinDefaults, postAiEnabled: true, postAiProvider: 'ollama', postAiModel: 'fixture:local' });
+    const posts = [{ id: 'saved', content: 'Hiring an AI Engineer in Galway, Ireland. Apply today.', firstSeen: '2026-11-16T12:00:00Z' }];
+    writeFileSync(join(dir, '.harness', 'linkedin-posts.json'), JSON.stringify(posts));
+    const receipt = '{"finishedAt":"2026-11-16T12:00:00Z","posts":{"fetched":1}}\n';
+    writeFileSync(join(dir, '.harness', 'linkedin-scan-status.json'), receipt);
+    const runPostModel = async () => {
+      calls++;
+      return JSON.stringify({ results: [{ id: 'saved', intent: 'opening', location: 'ireland', city: 'Galway',
+        hiringEvidence: 'Hiring an AI Engineer', locationEvidence: 'in Galway, Ireland.', reason: 'Irish opening.' }] });
+    };
+    const config = { dataRoot: dir };
+    const first = await reclassifyLinkedinPosts({ config, runPostModel });
+    assert.equal(first.attempted, 1);
+    assert.equal(first.accepted, 1);
+    assert.deepEqual(first.warnings, []);
+    assert.equal(first.operation, 'filter-saved-posts');
+    assert.equal(readFileSync(join(dir, '.harness', 'linkedin-scan-status.json'), 'utf8'), receipt);
+    assert.equal(JSON.parse(readFileSync(join(dir, '.harness', 'linkedin-filter-status.json'), 'utf8')).accepted, 1);
+    const second = await reclassifyLinkedinPosts({ config, runPostModel });
+    assert.equal(second.attempted, 0);
+    assert.equal(second.reused, 1);
+    assert.equal(calls, 1);
+    writeLinkedinSettings(dir, { ...linkedinDefaults });
+    const disabled = await reclassifyLinkedinPosts({ config, runPostModel });
+    assert.equal(disabled.blocked, true);
+    assert.equal(disabled.warnings[0].code, 'ai_filter_disabled');
+    assert.equal(calls, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

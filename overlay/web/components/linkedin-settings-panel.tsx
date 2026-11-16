@@ -7,15 +7,19 @@ import { Button } from "@/components/ui/button";
 type Settings = {
   jobsEnabled: boolean; jobKeywords: string; jobLocation: string; jobSearchUrls: string[];
   jobDatePosted: string; jobLimit: number; jobIntervalMinutes: number;
-  jobUnder10Applicants: boolean; jobCompanyIds: string[]; jobSplitIreland: boolean;
+  jobUnder10Applicants: boolean; jobCompanyIds: string[]; jobSplitIreland: boolean; jobExperienceLevels: string[];
   postsEnabled: boolean; postQueries: string[]; postAuthorUrls: string[]; postAuthorCompanies: string[];
   postRequiredPhrases: string[]; postExcludePhrases: string[]; postPostedLimit: string;
   postMaxPerQuery: number; postIntervalMinutes: number;
+  postLocationScope: string; postCities: string[]; postRemoteEligibility: string; postUnknownLocation: string;
+  postAiEnabled: boolean; postAiProvider: string; postAiModel: string; postKeywordPrefilter: boolean;
   profileMaxPerDay: number; perRunCapUsd: number; monthlyCapUsd: number;
 };
 
 const field = "mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50";
 const label = "block text-sm font-medium text-foreground";
+const cities = ["Dublin", "Galway", "Cork", "Limerick", "Waterford", "Sligo", "Kilkenny", "Athlone", "Maynooth", "Letterkenny"];
+const experience = [["internship", "Internship"], ["entry", "Entry level"], ["associate", "Associate"], ["mid", "Mid level"], ["senior", "Senior"], ["director", "Director"], ["executive", "Executive"]];
 const lines = (value: string) => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
 const listKeys = ["jobSearchUrls", "jobCompanyIds", "postQueries", "postAuthorUrls",
   "postAuthorCompanies", "postRequiredPhrases", "postExcludePhrases"] as const;
@@ -81,6 +85,9 @@ export function LinkedinSettingsPanel() {
     finally { setBusy(false); }
   }
 
+  const urlMode = Boolean(listText.jobSearchUrls?.trim());
+  const toggle = (values: string[], value: string) => values.includes(value) ? values.filter(item => item !== value) : [...values, value];
+
   return <section id="linkedin-settings" aria-labelledby="linkedin-settings-heading" className="mt-8 border-t border-border pt-6">
     <h2 id="linkedin-settings-heading" className="font-display text-xl text-foreground">LinkedIn discovery</h2>
     <p className="mt-1 text-sm text-muted">Configure paid Apify sources here. New jobs join the Career Ops Pipeline inbox. Hiring posts appear in Explore.</p>
@@ -96,19 +103,25 @@ export function LinkedinSettingsPanel() {
         <legend className="font-semibold text-foreground">LinkedIn jobs</legend>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobsEnabled} onChange={event => edit("jobsEnabled", event.target.checked)} /> Include LinkedIn jobs in Pipeline</label>
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className={label}>Search terms<input className={field} value={settings.jobKeywords} onChange={event => edit("jobKeywords", event.target.value)} /></label>
-          <label className={label}>Location<input className={field} value={settings.jobLocation} onChange={event => edit("jobLocation", event.target.value)} /></label>
-          <label className={label}>Posted within<select className={field} value={settings.jobDatePosted} onChange={event => edit("jobDatePosted", event.target.value)}><option value="past24Hours">24 hours</option><option value="pastWeek">Week</option><option value="pastMonth">Month</option><option value="anyTime">Any time</option></select></label>
+          <label className={label}>Search terms<input className={field} disabled={urlMode} value={settings.jobKeywords} onChange={event => edit("jobKeywords", event.target.value)} /></label>
+          <label className={label}>Job location<select className={field} disabled={urlMode || settings.jobSplitIreland} value={settings.jobLocation} onChange={event => edit("jobLocation", event.target.value)}><option value="Ireland">Ireland, all locations</option>{cities.map(city => <option key={city} value={`${city}, Ireland`}>{city}</option>)}{settings.jobLocation !== "Ireland" && !cities.some(city => settings.jobLocation === `${city}, Ireland`) && <option value={settings.jobLocation}>{settings.jobLocation} (saved location)</option>}</select></label>
+          <label className={label}>Posted within<select className={field} disabled={urlMode} value={settings.jobDatePosted} onChange={event => edit("jobDatePosted", event.target.value)}><option value="past24Hours">24 hours</option><option value="pastWeek">Week</option><option value="pastMonth">Month</option><option value="anyTime">Any time</option></select></label>
           <label className={label}>Results per search<input className={field} type="number" min={1} max={50} value={settings.jobLimit} onChange={event => edit("jobLimit", event.target.valueAsNumber)} /></label>
           <label className={label}>Check interval (minutes)<input className={field} type="number" min={30} max={1440} value={settings.jobIntervalMinutes} onChange={event => edit("jobIntervalMinutes", event.target.valueAsNumber)} /></label>
         </div>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobUnder10Applicants} onChange={event => edit("jobUnder10Applicants", event.target.checked)} /> Only jobs with fewer than 10 applicants</label>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobSplitIreland} onChange={event => edit("jobSplitIreland", event.target.checked)} /> Search Irish cities separately (more coverage and potential cost)</label>
+        <fieldset disabled={urlMode} className="space-y-2">
+          <legend className="text-sm font-medium">Experience preferences, choose any</legend>
+          <div className="flex flex-wrap gap-x-5 gap-y-2">{experience.map(([value, text]) => <label key={value} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobExperienceLevels.includes(value)} onChange={() => edit("jobExperienceLevels", toggle(settings.jobExperienceLevels, value))} />{text}</label>)}</div>
+          <p className="text-xs text-muted">No selection means any experience. These preferences are added to LinkedIn search terms. The actor has no dedicated experience filter, so results can vary.</p>
+        </fieldset>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={urlMode} checked={settings.jobUnder10Applicants} onChange={event => edit("jobUnder10Applicants", event.target.checked)} /> Only jobs with fewer than 10 applicants</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={urlMode} checked={settings.jobSplitIreland} onChange={event => edit("jobSplitIreland", event.target.checked)} /> Split the Ireland search into city searches</label>
+        <p className="text-xs text-muted">Apify chooses cities across Ireland and replaces the location above. The result limit applies to each search, so splitting may collect more jobs and reach the per-run cap sooner. The same per-run and monthly caps still apply. It does not select only Dublin or Galway.</p>
         <details className="space-y-3 rounded-md border border-border p-3"><summary className="cursor-pointer text-sm font-medium">More LinkedIn job filters</summary>
           <div className="mt-3 space-y-3">
-            <label className={label}>Company IDs, one per line<textarea className={field} rows={2} value={listText.jobCompanyIds ?? ""} onChange={event => editLines("jobCompanyIds", event.target.value)} /></label>
+            <label className={label}>Company IDs, one per line<textarea className={field} disabled={urlMode} rows={2} value={listText.jobCompanyIds ?? ""} onChange={event => editLines("jobCompanyIds", event.target.value)} /></label>
             <label className={label}>LinkedIn Jobs search URLs, one per line<textarea className={field} rows={3} value={listText.jobSearchUrls ?? ""} onChange={event => editLines("jobSearchUrls", event.target.value)} /></label>
-            <p className="text-xs text-muted">Search URLs override the fields above. Set applicant count, company or Easy Apply filters in the URL itself when using this option.</p>
+            <p className="text-xs text-muted">Search URLs override search terms, location, experience, date, applicant and company fields. City splitting is disabled in URL mode to preserve URL locations. The result limit and spending caps still apply. The actor converts older LinkedIn filters into search terms where necessary.</p>
           </div>
         </details>
       </fieldset>
@@ -117,18 +130,35 @@ export function LinkedinSettingsPanel() {
         <legend className="font-semibold text-foreground">LinkedIn hiring posts</legend>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postsEnabled} onChange={event => edit("postsEnabled", event.target.checked)} /> Search recruiter and hiring posts</label>
         <div className="grid gap-4 sm:grid-cols-2">
+          <label className={label}>Eligible job location<select className={field} value={settings.postLocationScope} onChange={event => { edit("postLocationScope", event.target.value); if (event.target.value === "cities" && !settings.postCities.length) edit("postCities", ["Dublin", "Galway"]); }}><option value="ireland">Republic of Ireland, any city</option><option value="cities">Selected Irish cities</option></select></label>
+          <label className={label}>Remote roles eligible from Ireland<select className={field} value={settings.postRemoteEligibility} onChange={event => edit("postRemoteEligibility", event.target.value)}><option value="none">Exclude remote roles</option><option value="ireland">Explicitly open to Ireland</option><option value="eu">Also EU / Europe-wide remote</option><option value="worldwide">Also worldwide remote</option></select></label>
+          <label className={label}>When location is unknown<select className={field} value={settings.postUnknownLocation} onChange={event => edit("postUnknownLocation", event.target.value)}><option value="review">Keep in needs review</option><option value="reject">Move to rejected</option></select></label>
+        </div>
+        {settings.postLocationScope === "cities" && <fieldset className="space-y-2"><legend className="text-sm font-medium">Eligible cities, choose at least one</legend><div className="flex flex-wrap gap-x-5 gap-y-2">{cities.map(city => <label key={city} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postCities.includes(city)} onChange={() => edit("postCities", toggle(settings.postCities, city))} />{city}</label>)}</div></fieldset>}
+        <p className="text-xs text-muted">Location must refer to the vacancy in the post. An author location, company headquarters or the word “remote” alone is not evidence of eligibility from Ireland. These controls classify collected posts; they do not expand the Apify search queries.</p>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postAiEnabled} onChange={event => edit("postAiEnabled", event.target.checked)} /> Use AI to check openings and location</label>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className={label}>AI provider<select className={field} value={settings.postAiProvider} onChange={event => { edit("postAiProvider", event.target.value); edit("postAiModel", ""); }}><option value="codex">Codex CLI</option><option value="ollama">Ollama, local model</option><option value="deepseek">DeepSeek API</option></select></label>
+          <label className={label}>Exact model name<input className={field} required={settings.postAiEnabled} value={settings.postAiModel} placeholder={settings.postAiProvider === "ollama" ? "Installed local model, including tag" : "Model available to your selected provider"} onChange={event => edit("postAiModel", event.target.value)} /></label>
+        </div>
+        <p className="text-xs text-muted">AI is opt-in and sends post text to the provider you select. Codex uses your CLI sign-in, Ollama requires an installed local model, and DeepSeek uses your saved API configuration. One batch checks up to 30 new or changed posts per scan; unchanged decisions are cached. Failures stay in review without switching providers. AI usage is separate from Apify spending caps.</p>
+        <p className="text-xs text-muted">Explore shows accepted posts, a review queue, and rejected posts with source excerpts. With AI off, collected posts need review. These checks can be wrong, so open the source before applying.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
           <label className={label}>Search queries, one per line<textarea className={field} rows={4} value={listText.postQueries ?? ""} onChange={event => editLines("postQueries", event.target.value)} /></label>
           <label className={label}>Author companies, one per line<textarea className={field} rows={4} value={listText.postAuthorCompanies ?? ""} onChange={event => editLines("postAuthorCompanies", event.target.value)} /></label>
           <label className={label}>Author profile or company URLs<textarea className={field} rows={3} value={listText.postAuthorUrls ?? ""} onChange={event => editLines("postAuthorUrls", event.target.value)} /></label>
-          <label className={label}>Hiring phrases to keep<textarea className={field} rows={3} value={listText.postRequiredPhrases ?? ""} onChange={event => editLines("postRequiredPhrases", event.target.value)} /></label>
-          <label className={label}>Phrases to exclude<textarea className={field} rows={3} value={listText.postExcludePhrases ?? ""} onChange={event => editLines("postExcludePhrases", event.target.value)} /></label>
           <div className="space-y-4">
             <label className={label}>Posted within<select className={field} value={settings.postPostedLimit} onChange={event => edit("postPostedLimit", event.target.value)}><option value="1h">1 hour</option><option value="24h">24 hours</option><option value="week">Week</option><option value="month">Month</option></select></label>
             <label className={label}>Posts per query<input className={field} type="number" min={1} max={50} value={settings.postMaxPerQuery} onChange={event => edit("postMaxPerQuery", event.target.valueAsNumber)} /></label>
             <label className={label}>Check interval (minutes)<input className={field} type="number" min={30} max={1440} value={settings.postIntervalMinutes} onChange={event => edit("postIntervalMinutes", event.target.valueAsNumber)} /></label>
           </div>
         </div>
-        <p className="text-xs text-muted">Posts use text filters and appear in Explore. Open a post to check its job link before adding it to Pipeline.</p>
+        <details className="space-y-3 rounded-md border border-border p-3"><summary className="cursor-pointer text-sm font-medium">Optional keyword prefilter</summary><div className="mt-3 space-y-3">
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postKeywordPrefilter} onChange={event => edit("postKeywordPrefilter", event.target.checked)} /> Reject keyword mismatches before AI</label>
+          <p className="text-xs text-muted">This is a literal word check. It can exclude real openings that use different wording. Rejected posts remain visible in Explore.</p>
+          <label className={label}>Require at least one phrase<textarea className={field} rows={3} value={listText.postRequiredPhrases ?? ""} onChange={event => editLines("postRequiredPhrases", event.target.value)} /></label>
+          <label className={label}>Exclude any phrase<textarea className={field} rows={3} value={listText.postExcludePhrases ?? ""} onChange={event => editLines("postExcludePhrases", event.target.value)} /></label>
+        </div></details>
       </fieldset>
 
       <fieldset disabled={busy} className="space-y-4">

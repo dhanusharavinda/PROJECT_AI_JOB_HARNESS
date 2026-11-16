@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { runPaidActor } from './apify-client.mjs';
 import { canonicalJobUrl, jobIdentity } from './state.mjs';
 import { makeCareerOps } from './career-ops.mjs';
-import { readApifyToken, readLinkedinSettings } from './linkedin-settings.mjs';
+import { postFilterKey, readApifyToken, readLinkedinSettings } from './linkedin-settings.mjs';
+import { filterLinkedinPosts } from './linkedin-post-filter.mjs';
 
 const ireland = /\b(?:ireland|dublin|cork|galway|limerick|waterford|sligo|kilkenny|athlone|maynooth|letterkenny)\b/i;
 const profileUrl = value => {
@@ -58,9 +59,14 @@ export function normalizeJob(item, capturedAt = new Date().toISOString()) {
     || !title || !company || !ireland.test(location.replace(/northern ireland/ig, ''))
     || jd.length < 300) return null;
   const posterProfileUrl = profileUrl(item?.jobPosterProfileUrl);
+  const posted = typeof item?.postedAt === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.+-]+Z?)?$/.test(item.postedAt)
+    && Number.isFinite(Date.parse(item.postedAt)) ? new Date(item.postedAt).toISOString().slice(0, 10) : undefined;
+  const applicants = typeof item?.applicantsCount === 'number' ? item.applicantsCount
+    : typeof item?.applicantsCount === 'string' && /^\d+$/.test(item.applicantsCount) ? Number(item.applicantsCount) : null;
   return {
     url, title, company, location, jd, source: 'apify-linkedin-job', capturedAt,
-    postedAt: /^\d{4}-\d{2}-\d{2}$/.test(item?.postedAt) ? item.postedAt : undefined,
+    postedAt: posted, seniorityLevel: clean(item?.seniorityLevel, 100), employmentType: clean(item?.employmentType, 100),
+    applicantsCount: Number.isSafeInteger(applicants) && applicants >= 0 ? applicants : null,
     posterProfileUrl, posterName: clean(item?.jobPosterName, 100),
     companyLinkedinUrl: companyUrl(item?.companyLinkedinUrl),
     companyWebsite: publicUrl(item?.companyWebsite),
@@ -75,9 +81,7 @@ export function normalizePost(item, settings, capturedAt = new Date().toISOStrin
   if (parsed.protocol !== 'https:' || !/(^|\.)linkedin\.com$/i.test(parsed.hostname)
     || !/^\/(?:posts\/|feed\/update\/)/.test(parsed.pathname)) return null;
   const content = clean(item?.content, 5000);
-  const lower = content.toLowerCase();
-  if (!content || !settings.postRequiredPhrases.some(phrase => lower.includes(phrase.toLowerCase()))
-    || settings.postExcludePhrases.some(phrase => lower.includes(phrase.toLowerCase()))) return null;
+  if (!content) return null;
   const author = item?.author ?? {};
   const postedAt = item?.postedAt?.date;
   return {
@@ -128,28 +132,47 @@ async function paid(state, settings, token, actor, input, runActor) {
   }
 }
 
-export async function scanLinkedinSources({ config, state, now = Date.now, runActor = runPaidActor, force = false }) {
+export function linkedinJobInput(settings) {
+  const labels = { internship: 'internship', entry: 'entry level', associate: 'associate level', mid: 'mid level',
+    senior: 'senior level', director: 'director level', executive: 'executive level' };
+  const experience = settings.jobExperienceLevels.map(level => labels[level]);
+  // The actor's current OpenAPI has no experience field. Supported keywords can
+  // express preferences; LinkedIn decides how closely those preferences match.
+  return {
+    ...(settings.jobSearchUrls.length ? { urls: settings.jobSearchUrls } : {
+      keywords: settings.jobKeywords + (experience.length ? `; experience levels: ${experience.join(' OR ')}` : ''),
+      location: settings.jobLocation, datePosted: settings.jobDatePosted,
+      under10Applicants: settings.jobUnder10Applicants, companyIds: settings.jobCompanyIds,
+    }),
+    limitPerSource: settings.jobLimit, scrapeCompany: false,
+    splitByLocation: !settings.jobSearchUrls.length && settings.jobSplitIreland,
+    ...(!settings.jobSearchUrls.length && settings.jobSplitIreland ? { splitCountry: 'IE' } : {}),
+    autoConvertToAiSearch: true,
+  };
+}
+
+export async function scanLinkedinSources({ config, state, now = Date.now, runActor = runPaidActor, runPostModel, force = false }) {
   const settings = readLinkedinSettings(config.dataRoot);
   const token = readApifyToken(config.dataRoot);
-  const summary = { jobs: 0, posts: 0, warnings: [] };
+  const summary = { jobs: 0, posts: 0, postsAccepted: 0, postsReview: 0, postsRejected: 0, warnings: [] };
   const due = (key, enabled, minutes) => enabled && (force || !state.get(key) || now() - Number(state.get(key)) >= minutes * 60_000);
   const jobsDue = due('last_linkedin_jobs_attempt', settings.jobsEnabled, settings.jobIntervalMinutes);
   const postsDue = due('last_linkedin_posts_attempt', settings.postsEnabled, settings.postIntervalMinutes);
   if (!jobsDue && !postsDue) return summary;
-  if (!token) { summary.warnings.push('Set your Apify token in Config before enabling LinkedIn scans.'); return summary; }
+  const receipt = { startedAt: new Date(now()).toISOString(), finishedAt: null,
+    jobs: { due: jobsDue, attempted: false, completed: false, fetched: 0, admitted: 0 },
+    posts: { due: postsDue, attempted: false, completed: false, fetched: 0, added: 0, accepted: 0, review: 0, rejected: 0 },
+    warnings: summary.warnings };
+  const saveReceipt = async () => { receipt.finishedAt = new Date(now()).toISOString();
+    await atomicJson(join(config.dataRoot, '.harness', 'linkedin-scan-status.json'), receipt); };
+  if (!token) { summary.warnings.push('Set your Apify token in Config before enabling LinkedIn scans.'); await saveReceipt(); return summary; }
   const tasks = [];
   if (jobsDue) tasks.push((async () => {
     state.set('last_linkedin_jobs_attempt', now());
-    const input = {
-      ...(settings.jobSearchUrls.length ? { urls: settings.jobSearchUrls } : { keywords: settings.jobKeywords, location: settings.jobLocation }),
-      datePosted: settings.jobDatePosted, limitPerSource: settings.jobLimit,
-      under10Applicants: settings.jobUnder10Applicants,
-      companyIds: settings.jobCompanyIds,
-      scrapeCompany: false, splitByLocation: settings.jobSplitIreland,
-      ...(settings.jobSplitIreland ? { splitCountry: 'IE' } : {}),
-      autoConvertToAiSearch: true,
-    };
+    receipt.jobs.attempted = true;
+    const input = linkedinJobInput(settings);
     const items = await paid(state, settings, token, 'curious_coder/linkedin-jobs-scraper', input, runActor);
+    receipt.jobs.fetched = items.length;
     const { isAggregatorUrl } = await import(pathToFileURL(join(config.careerOps, 'url-key.mjs')).href);
     const jobs = items.map(item => normalizeJob(item, new Date(now()).toISOString())).filter(Boolean).map(job => {
       const apply = job.applyUrl && new URL(job.applyUrl);
@@ -173,6 +196,7 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
     for (const job of jobs) {
       const detail = { title: job.title, company: job.company, companyLinkedinUrl: job.companyLinkedinUrl,
         companyWebsite: job.companyWebsite, posterProfileUrl: job.posterProfileUrl, posterName: job.posterName,
+        seniorityLevel: job.seniorityLevel, employmentType: job.employmentType, applicantsCount: job.applicantsCount,
         sourceUrl: job.sourceUrl, jobUrl: job.url, capturedAt: job.capturedAt };
       details[job.url] = detail;
       details[job.sourceUrl] = detail;
@@ -180,9 +204,12 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
       state.attachJob(job);
     }
     await atomicJson(detailsPath(config.dataRoot), details);
+    receipt.jobs.admitted = summary.jobs;
+    receipt.jobs.completed = true;
   })().catch(error => { summary.warnings.push(`LinkedIn jobs: ${clean(error.message, 180)}`); }));
   if (postsDue) tasks.push((async () => {
     state.set('last_linkedin_posts_attempt', now());
+    receipt.posts.attempted = true;
     const input = {
       searchQueries: settings.postQueries,
       maxPosts: settings.postMaxPerQuery,
@@ -193,17 +220,59 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
       profileScraperMode: 'short', scrapeComments: false, scrapeReactions: false,
     };
     const items = await paid(state, settings, token, 'harvestapi/linkedin-post-search', input, runActor);
+    receipt.posts.fetched = items.length;
     const previous = await readLinkedinPosts(config.dataRoot);
     const known = new Map(previous.map(post => [post.id, post]));
     for (const item of items) {
       const post = normalizePost(item, settings, new Date(now()).toISOString());
       if (!post) continue;
       if (!known.has(post.id)) summary.posts++;
-      known.set(post.id, { ...post, firstSeen: known.get(post.id)?.firstSeen ?? post.firstSeen });
+      known.set(post.id, { ...post, classification: known.get(post.id)?.classification,
+        firstSeen: known.get(post.id)?.firstSeen ?? post.firstSeen });
     }
-    await atomicJson(postsPath(config.dataRoot), [...known.values()].sort((a, b) => b.firstSeen.localeCompare(a.firstSeen)).slice(0, 500));
+    const filtered = await filterLinkedinPosts({ posts: [...known.values()].sort((a, b) => b.firstSeen.localeCompare(a.firstSeen)),
+      settings, config, now, runModel: runPostModel });
+    summary.warnings.push(...filtered.warnings);
+    for (const post of filtered.posts) {
+      const field = { accepted: 'postsAccepted', review: 'postsReview', rejected: 'postsRejected' }[post.classification.status];
+      if (field) summary[field]++;
+    }
+    await atomicJson(postsPath(config.dataRoot), filtered.posts);
+    Object.assign(receipt.posts, { completed: true, added: summary.posts, accepted: summary.postsAccepted,
+      review: summary.postsReview, rejected: summary.postsRejected });
   })().catch(error => { summary.warnings.push(`LinkedIn posts: ${clean(error.message, 180)}`); }));
   await Promise.all(tasks);
+  await saveReceipt();
+  return summary;
+}
+
+export async function reclassifyLinkedinPosts({ config, runPostModel, now = Date.now }) {
+  const settings = readLinkedinSettings(config.dataRoot);
+  const saved = await readLinkedinPosts(config.dataRoot);
+  const summary = { operation: 'filter-saved-posts', startedAt: new Date(now()).toISOString(), finishedAt: null,
+    provider: settings.postAiProvider, model: settings.postAiModel, total: saved.length, attempted: 0,
+    reused: 0, accepted: 0, review: 0, rejected: 0, pending: 0, warnings: [] };
+  if (!settings.postAiEnabled) {
+    summary.blocked = true;
+    summary.warnings.push({ code: 'ai_filter_disabled', message: 'Enable AI post filtering and choose a provider and model in Config first.' });
+    summary.finishedAt = new Date(now()).toISOString();
+    return summary;
+  }
+  summary.reused = saved.filter(post => post.classification?.key === postFilterKey(post, settings)
+    && !post.classification.retryable).length;
+  const filtered = await filterLinkedinPosts({ posts: saved, settings, config, now, runModel: runPostModel });
+  summary.attempted = filtered.classified;
+  summary.warnings.push(...filtered.warnings.map(message => ({ code: 'ai_filter_failed', message })));
+  for (const post of filtered.posts) {
+    summary[post.classification.status]++;
+    if (post.classification.retryable) summary.pending++;
+  }
+  if (summary.pending && !summary.warnings.length) summary.warnings.push({ code: 'batch_pending',
+    message: `${summary.pending} posts are waiting for a later batch. Recheck saved posts again to continue.` });
+  await atomicJson(postsPath(config.dataRoot), filtered.posts);
+  summary.finishedAt = new Date(now()).toISOString();
+  // A model-only review must never look like fresh collection or reset its timers.
+  await atomicJson(join(config.dataRoot, '.harness', 'linkedin-filter-status.json'), summary);
   return summary;
 }
 

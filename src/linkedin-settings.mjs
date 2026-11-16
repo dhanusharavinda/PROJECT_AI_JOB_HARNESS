@@ -1,6 +1,24 @@
 import { readFileSync, writeFileSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+
+export const linkedinExperienceChoices = ['internship', 'entry', 'associate', 'mid', 'senior', 'director', 'executive'];
+export const linkedinCityChoices = ['Dublin', 'Galway', 'Cork', 'Limerick', 'Waterford', 'Sligo', 'Kilkenny', 'Athlone', 'Maynooth', 'Letterkenny'];
+
+export function postFilterKey(post, settings) {
+  return createHash('sha256').update(JSON.stringify({ version: 1, content: post.content,
+    scope: settings.postLocationScope, cities: [...settings.postCities].sort(), remote: settings.postRemoteEligibility,
+    unknown: settings.postUnknownLocation, prefilter: settings.postKeywordPrefilter,
+    required: settings.postRequiredPhrases, excluded: settings.postExcludePhrases,
+    enabled: settings.postAiEnabled, provider: settings.postAiProvider, model: settings.postAiModel })).digest('hex');
+}
+
+export function currentPostClassification(post, settings) {
+  if (post.classification?.key === postFilterKey(post, settings)) return post;
+  return { ...post, classification: { status: 'review', location: 'unknown', intent: 'unclear',
+    reason: 'Settings or post content changed. Awaiting classification on the next scan.',
+    hiringEvidence: '', locationEvidence: '', provider: null, model: null } };
+}
 
 export const linkedinDefaults = {
   jobsEnabled: false,
@@ -13,6 +31,7 @@ export const linkedinDefaults = {
   jobUnder10Applicants: false,
   jobCompanyIds: [],
   jobSplitIreland: false,
+  jobExperienceLevels: [],
   postsEnabled: false,
   postQueries: ['hiring AI engineer', 'machine learning engineer vacancy', 'LLM engineer opening'],
   postAuthorUrls: [],
@@ -22,6 +41,14 @@ export const linkedinDefaults = {
   postPostedLimit: '24h',
   postMaxPerQuery: 10,
   postIntervalMinutes: 30,
+  postLocationScope: 'ireland',
+  postCities: [],
+  postRemoteEligibility: 'ireland',
+  postUnknownLocation: 'review',
+  postAiEnabled: false,
+  postAiProvider: 'codex',
+  postAiModel: '',
+  postKeywordPrefilter: false,
   profileMaxPerDay: 3,
   perRunCapUsd: 0.10,
   monthlyCapUsd: 5,
@@ -44,7 +71,7 @@ function linkedinUrls(value, segment) {
 
 export function validateLinkedinSettings(input) {
   const value = Object.fromEntries(Object.keys(linkedinDefaults).map(key => [key, input?.[key]]));
-  if (!['jobsEnabled', 'postsEnabled', 'jobUnder10Applicants', 'jobSplitIreland'].every(key => typeof value[key] === 'boolean')
+  if (!['jobsEnabled', 'postsEnabled', 'jobUnder10Applicants', 'jobSplitIreland', 'postAiEnabled', 'postKeywordPrefilter'].every(key => typeof value[key] === 'boolean')
     || typeof value.jobKeywords !== 'string' || !value.jobKeywords.trim() || value.jobKeywords.length > 500
     || typeof value.jobLocation !== 'string' || !value.jobLocation.trim() || value.jobLocation.length > 120
     || !linkedinUrls(value.jobSearchUrls, '/jobs/search') || value.jobSearchUrls.length > 5
@@ -52,6 +79,8 @@ export function validateLinkedinSettings(input) {
     || !Number.isInteger(value.jobLimit) || value.jobLimit < 1 || value.jobLimit > 50
     || !Number.isInteger(value.jobIntervalMinutes) || value.jobIntervalMinutes < 30 || value.jobIntervalMinutes > 1440
     || !strings(value.jobCompanyIds, 20, 30) || value.jobCompanyIds.some(id => !/^\d+$/.test(id))
+    || !strings(value.jobExperienceLevels, linkedinExperienceChoices.length, 30)
+    || value.jobExperienceLevels.some(level => !linkedinExperienceChoices.includes(level))
     || !strings(value.postQueries, 10, 500) || value.postQueries.length === 0
     || !linkedinUrls(value.postAuthorUrls, '/') || value.postAuthorUrls.length > 10
     || !strings(value.postAuthorCompanies, 20, 120)
@@ -60,6 +89,16 @@ export function validateLinkedinSettings(input) {
     || !['1h', '24h', 'week', 'month'].includes(value.postPostedLimit)
     || !Number.isInteger(value.postMaxPerQuery) || value.postMaxPerQuery < 1 || value.postMaxPerQuery > 50
     || !Number.isInteger(value.postIntervalMinutes) || value.postIntervalMinutes < 30 || value.postIntervalMinutes > 1440
+    || !['ireland', 'cities'].includes(value.postLocationScope)
+    || !strings(value.postCities, linkedinCityChoices.length, 30)
+    || value.postCities.some(city => !linkedinCityChoices.includes(city))
+    || (value.postLocationScope === 'cities' && !value.postCities.length)
+    || !['none', 'ireland', 'eu', 'worldwide'].includes(value.postRemoteEligibility)
+    || !['review', 'reject'].includes(value.postUnknownLocation)
+    || !['codex', 'ollama', 'deepseek'].includes(value.postAiProvider)
+    || typeof value.postAiModel !== 'string' || value.postAiModel.length > 160
+    || (value.postAiModel !== '' && !/^[a-z0-9][a-z0-9._:/-]*$/i.test(value.postAiModel))
+    || (value.postAiEnabled && !value.postAiModel.trim())
     || !Number.isInteger(value.profileMaxPerDay) || value.profileMaxPerDay < 1 || value.profileMaxPerDay > 20
     || !Number.isFinite(value.perRunCapUsd) || value.perRunCapUsd < 0.01 || value.perRunCapUsd > 5
     || !Number.isFinite(value.monthlyCapUsd) || value.monthlyCapUsd < value.perRunCapUsd || value.monthlyCapUsd > 200) return null;

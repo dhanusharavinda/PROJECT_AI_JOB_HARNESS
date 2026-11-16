@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { atomicWrite } from "@/lib/core/safe-write";
 import { linkedinDefaults, readLinkedinSettings, validateLinkedinSettings,
-  readApifyToken, writeApifyToken } from "@/lib/harness-linkedin-settings.mjs";
+  readApifyToken, writeApifyToken, currentPostClassification } from "@/lib/harness-linkedin-settings.mjs";
 import { readJsonObject } from "@/lib/json-body";
 
 export const runtime = "nodejs";
@@ -13,10 +13,10 @@ export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "no-store" };
 const run = promisify(execFile);
 
-function posts() {
+function posts(settings: ReturnType<typeof readLinkedinSettings>) {
   try {
     const value = JSON.parse(readFileSync(join(careerOpsRoot(), ".harness", "linkedin-posts.json"), "utf8"));
-    return Array.isArray(value) ? value.slice(0, 500) : [];
+    return Array.isArray(value) ? value.slice(0, 500).map(post => currentPostClassification(post, settings)) : [];
   } catch { return []; }
 }
 
@@ -25,7 +25,7 @@ export function GET() {
   let repair = false;
   try { settings = readLinkedinSettings(careerOpsRoot()); }
   catch { settings = linkedinDefaults; repair = true; }
-  return Response.json({ settings, repair, tokenSet: Boolean(readApifyToken(careerOpsRoot())), posts: posts() }, { headers });
+  return Response.json({ settings, repair, tokenSet: Boolean(readApifyToken(careerOpsRoot())), posts: posts(settings) }, { headers });
 }
 
 export async function POST(request: Request) {
@@ -53,6 +53,16 @@ export async function POST(request: Request) {
       return Response.json({ connected: true }, { headers });
     } catch { return Response.json({ error: "Could not reach Apify. Check your network and try again." }, { status: 502, headers }); }
   }
+  if (body?.action === "filter") {
+    const root = process.env.CAREER_OPS_HARNESS_ROOT;
+    if (!root) return Response.json({ error: "The harness is unavailable. Start Career Ops through the harness and retry." }, { status: 503, headers });
+    try {
+      const { stdout } = await run(process.execPath, [join(root, "scripts", "run.mjs"), "linkedin-filter"], {
+        cwd: root, env: process.env, windowsHide: true, timeout: 950_000, maxBuffer: 1_000_000,
+      });
+      return Response.json({ result: JSON.parse(stdout), posts: posts(readLinkedinSettings(careerOpsRoot())) }, { headers });
+    } catch { return Response.json({ error: "Saved-post filtering did not finish. Check the harness and selected model in Config, then retry." }, { status: 500, headers }); }
+  }
   if (body?.action === "scan") {
     const root = process.env.CAREER_OPS_HARNESS_ROOT;
     if (!root || !readApifyToken(careerOpsRoot())) return Response.json({ error: "Save your Apify token first." }, { status: 400, headers });
@@ -61,7 +71,7 @@ export async function POST(request: Request) {
       const { stdout } = await run(process.execPath, [script, "linkedin-once"], {
         cwd: root, env: process.env, windowsHide: true, timeout: 400_000, maxBuffer: 1_000_000,
       });
-      return Response.json({ result: JSON.parse(stdout), posts: posts() }, { headers });
+      return Response.json({ result: JSON.parse(stdout), posts: posts(readLinkedinSettings(careerOpsRoot())) }, { headers });
     } catch { return Response.json({ error: "The LinkedIn scan did not finish. Check the harness status and Apify account." }, { status: 500, headers }); }
   }
   return Response.json({ error: "Unknown action." }, { status: 400, headers });

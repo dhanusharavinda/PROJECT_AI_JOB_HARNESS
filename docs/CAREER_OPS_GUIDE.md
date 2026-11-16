@@ -27,13 +27,39 @@ The selected provider must complete the request. If it fails, the worker reports
 | Wider employer sweep | Every six hours when the worker runs | A time-limited Ireland-filtered sweep extends coverage and can save progress for another run. |
 | LinkedIn job alert emails | Dots or the cloud worker, after Gmail authorization | Dots can use a Gmail trigger where available. The cloud worker checks the selected sender and needs a verifiable employer posting before it can tailor. LinkedIn controls when it sends alerts. |
 | Apify LinkedIn jobs and hiring posts | Every 30 minutes by default, when the harness worker runs | The jobs actor adds Irish postings to the existing Pipeline inbox. Hiring posts appear in Explore. Both sources are disabled until you save an Apify token and enable them in Config. |
-| Top-match contact lookup | After an eligible job receives a fit score, when enabled | The profile actor attempts an email search for a visible job poster in the rolling top 10% of scored matches. It never sends an email. |
+| Company and poster contact lookup | On demand only | Open an evaluated job and press its company research or poster email button. It never sends an email. |
 | Eventbrite organiser emails | Optional cloud Gmail intake | The worker can save public event details from relevant announcements for the events digest after Gmail is authorized. |
 | Events and hackathons | Daily at 08:30 Dublin time | The same Hermes schedule checks GradIreland, received Eventbrite alerts and publicly verifiable organiser listings, with a dedicated Galway search and a Hackathons section for new or changed hackathon results. |
 
 The offline job watcher needs account setup. In LinkedIn Jobs, open a saved search or create one, switch **Set alert** on, then select **Daily** and enable **Email** in **Manage alerts**. Verify that the alerts arrive in the intended Gmail account, then connect that account to Dots or the cloud worker. The Hermes events digest still needs its host online. [Cloud setup](CLOUD_JOB_WATCH.md) · [LinkedIn job alerts](https://www.linkedin.com/help/linkedin/answer/a511279)
 
-Use **Today → Find jobs for my CV** to review your saved profile roles and run a free search. Use **Portals → Add career site** to test and save supported employer board URLs. In **Config**, set the score, CV and cover letter toggles, daily draft limit and scan windows. Add approved projects to **Project bank**, then use **Choose CV projects** on any evaluated report to pick up to three manually. Import your LinkedIn Connections CSV under **Referral contacts** to find employer matches on the report. Verify the current employer in LinkedIn before manually asking for a referral.
+Use **Today → Find jobs for my CV** to review your saved profile roles and run a free search. Use **Portals → Add career site** to test and save supported employer board URLs. In **Config**, set the score, CV and cover letter toggles, daily draft limit and scan windows. Add approved project facts under **Project bank**, then use **CV projects** on an evaluated job to choose automatic or manual selection. Import your LinkedIn Connections CSV under **Referral contacts** to find employer matches on the report. Verify the current employer in LinkedIn before manually asking for a referral.
+
+## Kanban and evidence
+
+**Pipeline opens the Kanban board.** Its cards combine the existing Career Ops inbox and application tracker. No tracker migration is needed. Inbox contains jobs awaiting evaluation; saved evaluations appear in Evaluated unless you already recorded another application status. Assessment and Interview share a column; Rejected, Discarded and SKIP share Closed. Custom statuses remain visible under Other.
+
+- Select a card for its short saved fit verdict, posting link, generated documents and source skills. If it is unscored, select **Evaluate this job** first. On an evaluated card, **Generate tailored CV** uses your configured CV provider. **Draft cover letter** retains the native brief questions and CLI workflow.
+- Sort by posting date, fit or title-derived seniority. Missing dates stay last. Multi-select experience levels, search a company or role, filter location, or choose a minimum fit. Titles without an explicit level remain **Not stated**.
+- **Skills and tools** counts known technology mentions in captured or archived JDs. Select a skill to find roles, then open **Skills and source evidence** for the quoted text. This uses a finite vocabulary, so it is not an exhaustive extraction. An explicit mention may be required, preferred or contextual. A role name alone never creates a skill claim. The board refreshes after completed jobs and every 30 seconds.
+- Move tracked cards by dragging or choosing **Application status**, then confirm. This records your progress without submitting an application. Inbox jobs must first be evaluated. **Table and bulk actions** retains the original shortlist, skip, comparison and bulk workflows.
+- Expand **Source checks** to inspect the latest employer scan counts, exclusions, duplicates and individual source reachability. A zero-new-jobs result does not mean no boards were checked. LinkedIn scan receipts appear after a run with this version.
+
+## Project bank and proof of selection
+
+In **Config → Project bank**, use the separate fields for project name, tools, contribution, domain, evidence notes and optional HTTPS link. Save only facts you can support. Set the maximum projects per CV. If you want one project chosen from healthcare and fintech alternatives, set one slot.
+
+On the job card, expand **CV projects**. **Automatic** asks the same tailoring model to compare the JD with the approved bank and select relevant projects. It returns exact JD and project evidence excerpts. The host validates those excerpts and inserts your approved project text, tools and links; it does not accept invented project claims. **Manual** lets you override the selection, including explicitly choosing no projects. An empty bank keeps the master CV projects.
+
+After successful PDF generation, **Last generated CV** shows the actual included projects, provider, reasons, source excerpts and generation time. The receipt is checked against the saved PDF hash. Changed settings or a replaced PDF are marked as such; a failed generation does not replace the last successful receipt.
+
+## Assistant and model cost
+
+The embedded Codex assistant receives saved CV/profile facts, current Pipeline counts, a bounded relevant selection of jobs and up to three relevant reports. It answers directly from that context. It does not need shell access to search for those files. Profile and status actions still use the dashboard's confirmation controls.
+
+Long prompts travel through stdin, avoiding Windows command-length errors. Only structured model messages reach the chat; process diagnostics and failed action envelopes stay out. The selected Codex model and reasoning are preserved. The assistant does not silently choose a cheaper model.
+
+Stable prompt prefixes support provider-side prompt caching where available. Post decisions have a separate content-and-settings cache, and project selection shares the existing CV model call. These reduce unnecessary work without claiming guaranteed cache hits or a measured billing discount. Assistant responses are not replayed from a cache because they can contain actions.
 
 ## Find a job and apply
 
@@ -61,8 +87,8 @@ Hermes checks GradIreland's public listings and Eventbrite organiser announcemen
 
 1. Open [Config](http://127.0.0.1:3011/config#linkedin-settings) and find **LinkedIn discovery**.
 2. In Apify Console, open **Settings → API & Integrations**, copy your token, paste it into **Apify API token**, and select **Save LinkedIn settings**. Use **Test saved token, no charge** to verify it. The token is stored in the private `.harness/apify-token` file under the Career Ops data folder. It does not enter Git or browser storage. You can also set `APIFY_TOKEN` in the dashboard and worker environment instead.
-3. Enable **Include LinkedIn jobs in Pipeline**. Set the search terms, location, posting age, result limit and interval. You can require fewer than 10 applicants, restrict company IDs, or split the Ireland search by city. Optional LinkedIn Jobs search URLs override the typed search terms and location. New jobs enter the existing Pipeline inbox and scoring queue, including on the first scan.
-4. Enable **Search recruiter and hiring posts**. Set queries, author companies or URLs, phrases, exclusions, age window, result limit and interval. Matching posts appear in [Explore](http://127.0.0.1:3011/explore) with New markers. The first visit treats existing posts as read in that browser.
+3. Enable **Include LinkedIn jobs in Pipeline**. Set the search terms, location, posting age, result limit and interval. You can require fewer than 10 applicants, restrict company IDs, or split the Ireland search by city. Multi-select experience preferences are added as search keywords because this actor has no dedicated experience-level API field. They are not guaranteed exact filters. **Split the Ireland search into city searches** asks Apify to choose cities across Ireland; it can increase results and cost per run. Optional LinkedIn Jobs search URLs override the individual filters and disable splitting to preserve the URL locations. New jobs enter the existing Pipeline inbox and scoring queue, including on the first scan.
+4. Enable **Search recruiter and hiring posts**. Set queries, author companies or URLs, age window, result limit and interval. Under the location controls, choose all Ireland or selected cities (including Galway), remote eligibility and whether unknown locations need review or rejection. Enable **Use AI to check openings and location**, choose Codex, DeepSeek or Ollama, enter the exact model available to that provider, then save. AI checks only the vacancy location stated in the post, not the author's location or company headquarters. A bare “remote” is insufficient. Blogs, advice and job-seeker posts are separated from genuine openings. **Explore** shows Accepted, Needs review and Rejected queues with evidence. The optional keyword prefilter is off by default because it can exclude relevant posts with different wording. The first visit treats existing posts as read in that browser.
 5. Set **Maximum per Apify run** and **Monthly harness cap**, then save. The defaults are USD 0.10 per run and USD 5 per month. In Explore, select **Check LinkedIn now** for a manual jobs and posts check. This can spend Apify credits and does not score jobs immediately; the next worker tick evaluates newly queued jobs.
 6. Open a scored job in Pipeline and select **Research company with Apify** when useful. If the job actor captured a poster profile, you can select **Find job poster email with Apify**. These paid lookups run only on demand. An email may not be found, and no outreach is sent automatically.
 
@@ -72,6 +98,8 @@ LinkedIn results pass through the existing Career Ops history, tracker and Pipel
 
 Hiring posts stay in the Explore feed because a post may lack a verifiable job description or application URL. Open a post to review it. Apify charges may apply to the jobs, posts, company and profile actors, including searches that return no useful result. All four use the same Apify token. [Jobs actor](https://apify.com/curious_coder/linkedin-jobs-scraper) · [Post actor](https://apify.com/harvestapi/linkedin-post-search) · [Company actor](https://apify.com/harvestapi/linkedin-company) · [Profile actor](https://apify.com/harvestapi/linkedin-profile-scraper)
 
+**Recheck saved posts with AI** classifies the saved feed without another Apify scrape. Each invocation processes up to 30 uncached posts within an input limit. Existing valid decisions are reused; changing text, location policy, provider or model invalidates the decision. Larger backlogs stay in review for another batch. Provider failures stay in review without switching models. With AI off, opening and location remain unverified. AI usage is separate from Apify's USD limits. A small monthly cap can stop frequent paid scans well before month-end.
+
 ## Dashboard features
 
 | Screen | What to use it for |
@@ -80,7 +108,7 @@ Hiring posts stay in the Explore feed because a post may lack a verifiable job d
 | **Explore** | Find jobs using the public ATS data or configured AI discovery. Start with the Ireland defaults, review coverage, use **Search deeper** on capped results, and review LinkedIn hiring posts. |
 | **Scheduled scans** | Save or run native Career Ops scans. Recurring native schedules need the upstream OS scheduler worker. The installed five-minute job and daily events job are managed by Hermes. |
 | **Events** | Browse Hermes event history and download an ICS file. |
-| **Pipeline** | Triage new URLs, score a shortlist, track applications, review reports, and compare assessed offers. Open an evaluated row to work on its CV, letter, application or on-demand company research. The current build has a tracker table and status tabs, but no Kanban board. |
+| **Pipeline** | The Kanban board combines discovered jobs and tracked applications. Open a card for source evidence, documents and on-demand research. **Table and bulk actions** retains shortlisting, batch evaluation and comparison. |
 | **Follow-ups** | See due and upcoming follow-ups, choose application-specific cadence, prepare drafts and log your own contact activity. The nav item is tied to the profile setting. |
 | **Portals** | See the employer boards and scan health. Verify board connections or resolve broken links. The automated priority scan reads the harness [Ireland watchlist](../config/ireland-watchlist.yml). |
 | **Analytics** | Inspect the funnel, outcomes, role or channel breakdowns and search insights. Accurate results depend on recording applications and outcomes. |
@@ -136,6 +164,7 @@ Run these from the harness folder:
 | `node scripts/run.mjs tick --scan-only` | Checks current job sources without evaluation or Telegram delivery. |
 | `node scripts/run.mjs enqueue "<job URL>"` | Adds a specific employer posting for evaluation on the next tick. A qualifying match can send a link and PDF. |
 | `node scripts/run.mjs linkedin-once` | Runs the enabled Apify LinkedIn job and post actors immediately, subject to saved spend limits. |
+| `node scripts/run.mjs linkedin-filter` | Rechecks one batch of saved posts using the selected AI, with no Apify run. |
 
 ## Limitations and trade-offs
 

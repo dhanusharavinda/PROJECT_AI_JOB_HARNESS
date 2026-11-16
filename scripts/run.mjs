@@ -6,20 +6,22 @@ import { openState } from '../src/state.mjs';
 import { makeTelegram } from '../src/telegram.mjs';
 import { runTick } from '../src/worker.mjs';
 import { installDashboardOverlay } from '../src/install-dashboard-overlay.mjs';
+import { ensureDashboardDependencies } from '../src/dashboard-dependencies.mjs';
 import { providerSettings } from '../src/model-provider.mjs';
 import { readJobSettings } from '../src/job-settings.mjs';
-import { scanLinkedinSources, researchLinkedinJob } from '../src/linkedin-discovery.mjs';
+import { scanLinkedinSources, researchLinkedinJob, reclassifyLinkedinPosts } from '../src/linkedin-discovery.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
 async function main() {
   if (command === 'help') {
-    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | linkedin-once | linkedin-due | linkedin-research <company|poster> <job URL> <company name> | gmail-once | eventbrite-once | test-telegram');
+    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | linkedin-once | linkedin-due | linkedin-filter | linkedin-research <company|poster> <job URL> <company name> | gmail-once | eventbrite-once | test-telegram');
     return;
   }
 
   const config = loadConfig();
   if (command === 'ui') {
+    const dependencyChanged = await ensureDashboardDependencies(config.careerOps);
     const tailoring = providerSettings(config);
     const web = join(config.careerOps, 'web');
     const marker = join(web, '.next', 'career-ops-harness-overlay');
@@ -30,16 +32,19 @@ async function main() {
         CAREER_OPS_PROFILE: join(config.dataRoot, 'config', 'profile.yml'),
         CAREER_OPS_HERMES_EVENTS_DIR: dirname(config.eventsInbox), CAREER_OPS_WEB_ALLOWED_HOSTS: '',
         CAREER_OPS_HARNESS_ROOT: root,
+        CAREER_OPS_HARNESS_STATE_DIR: config.stateDir,
         CAREER_OPS_HARNESS_MIN_SCORE: String(config.minScore),
         CAREER_OPS_HARNESS_PROVIDER_DEFAULTS: JSON.stringify(tailoring) },
       stdio: 'inherit'
     };
     const changed = await installDashboardOverlay(config.careerOps);
     const manifest = readFileSync(installed, 'utf8');
-    if (changed || !existsSync(join(web, '.next', 'BUILD_ID')) || !existsSync(marker) || readFileSync(marker, 'utf8') !== manifest) {
+    const nextVersion = JSON.parse(readFileSync(join(web, 'node_modules', 'next', 'package.json'), 'utf8')).version;
+    const buildFingerprint = `${manifest}\nnext:${nextVersion}`;
+    if (dependencyChanged || changed || !existsSync(join(web, '.next', 'BUILD_ID')) || !existsSync(marker) || readFileSync(marker, 'utf8') !== buildFingerprint) {
       const build = spawnSync(process.execPath, [join(web, 'node_modules', 'next', 'dist', 'bin', 'next'), 'build'], options);
       if (build.error || build.status !== 0) throw build.error ?? new Error('Career Ops dashboard build failed');
-      writeFileSync(marker, manifest);
+      writeFileSync(marker, buildFingerprint);
     }
     if (argument === '--build') return;
     const child = spawn(process.execPath, ['server.mjs', 'start', '-p', String(config.dashboardPort)], options);
@@ -81,6 +86,16 @@ async function main() {
 
   const state = openState(config.stateDir);
   try {
+    if (command === 'linkedin-filter') {
+      if (!state.acquire('tick')) {
+        console.log(JSON.stringify({ operation: 'filter-saved-posts', blocked: true,
+          warnings: [{ code: 'worker_busy', message: 'The worker is busy. Retry the saved-post recheck shortly.' }] }));
+        return;
+      }
+      try { console.log(JSON.stringify(await reclassifyLinkedinPosts({ config }))); }
+      finally { state.release('tick'); }
+      return;
+    }
     if (command === 'linkedin-research') {
       if (!state.acquire('tick')) throw new Error('The worker is busy. Retry this lookup shortly.');
       try {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -9,6 +9,7 @@ import test from 'node:test';
 import { makeCareerOps } from '../src/career-ops.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { makeTelegram } from '../src/telegram.mjs';
+import { prepareProjectBank, projectDigest } from '../src/project-selection.mjs';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const careerOps = process.env.CAREER_OPS_TEST_ROOT ?? join(project, 'private', 'career-ops');
@@ -217,6 +218,16 @@ test('live Codex to Career Ops tracker and real PDF using synthetic facts', {
   const config = await fixture(t);
   const liveConfig = loadConfig();
   if (liveConfig.codex) config.codex = liveConfig.codex;
+  const liveJd = syntheticJd + '\nThe product domain is healthcare. Build clinical document retrieval and evaluate search quality against reviewed clinical questions.\n';
+  const bank = prepareProjectBank([
+    { name: 'Clinical retrieval evaluation', domain: 'Healthcare', tech: 'Python, FastAPI, PostgreSQL',
+      description: 'Built a clinical document retrieval prototype and evaluated retrieval against 24 synthetic clinical questions.',
+      evidence: 'A reproducible local evaluation fixture covers retrieval quality on synthetic clinical documents.' },
+    { name: 'Transaction review dashboard', domain: 'Fintech', tech: 'Python, PostgreSQL',
+      description: 'Built a transaction review dashboard with 12 synthetic transaction fixtures.',
+      evidence: 'A local repository includes synthetic transaction data and reproducible dashboard checks.' },
+  ], 1);
+  await mkdir(join(config.dataRoot, '.harness'), { recursive: true });
   await Promise.all([
     writeFile(join(config.dataRoot, 'cv.md'), syntheticCv),
     writeFile(join(config.dataRoot, 'config', 'cv-facts.json'), '{}\n'),
@@ -234,11 +245,13 @@ language:
 `),
     writeFile(join(config.dataRoot, 'data', 'pipeline.md'), scanBody()),
     writeFile(join(config.dataRoot, 'modes', '_profile.md'), 'Target: Applied AI Engineer roles in Dublin building RAG, evaluations and reliable API services.'),
+    writeFile(join(config.dataRoot, '.harness', 'project-bank.txt'), bank.text),
+    writeFile(join(config.dataRoot, '.harness', 'project-bank-settings.json'), JSON.stringify(bank.settings)),
   ]);
   const calls = [];
   const adapter = makeCareerOps(config, async (executable, args, options) => {
     const file = basename(args[0]);
-    if (file === 'fetch-jd.mjs') return done(syntheticJd);
+    if (file === 'fetch-jd.mjs') return done(liveJd);
     if (file === 'check-liveness.mjs') return done('Results: 1 active  0 expired  0 uncertain');
     const output = await realCommand(executable, args, options);
     calls.push(file);
@@ -261,6 +274,30 @@ language:
   assert.ok(tracker.includes('✅'));
   assert.ok(calls.includes('generate-pdf.mjs'));
   assert.ok(calls.includes('mark-pdf-ready.mjs'));
+  const receiptName = (await readdir(join(config.dataRoot, '.harness'))).find(name => /^report-projects-used-\d+\.json$/.test(name));
+  assert.ok(receiptName, 'The successful PDF must have an actual project selection receipt.');
+  const receiptFile = join(config.dataRoot, '.harness', receiptName);
+  const receipt = JSON.parse(await readFile(receiptFile, 'utf8'));
+  assert.equal(receipt.mode, 'auto');
+  assert.equal(receipt.provider, 'codex');
+  assert.equal(receipt.projects.length, 1);
+  assert.equal(receipt.projects[0].name, 'Clinical retrieval evaluation');
+  assert.ok(liveJd.includes(receipt.projects[0].jdQuote));
+  assert.equal(receipt.pdfDigest, projectDigest(await readFile(result.pdf)));
+  assert.ok((await readFile(result.pdf.replace(/\.pdf$/i, '.html'), 'utf8')).includes(bank.entries[0].description));
+  t.diagnostic(`Selected ${receipt.projects[0].name}. Reason: ${receipt.projects[0].reason}`);
+  t.diagnostic(`Exact JD quote: ${receipt.projects[0].jdQuote}`);
+  t.diagnostic(`Exact approved-project quote: ${receipt.projects[0].projectQuote}`);
+  const artifactDir = process.env.CAREER_OPS_SMOKE_ARTIFACT_DIR;
+  if (artifactDir) {
+    await mkdir(artifactDir, { recursive: true });
+    await Promise.all([
+      copyFile(result.pdf, join(artifactDir, 'synthetic-healthcare-cv.pdf')),
+      copyFile(result.pdf.replace(/\.pdf$/i, '.html'), join(artifactDir, 'synthetic-healthcare-cv.html')),
+      copyFile(receiptFile, join(artifactDir, 'project-selection-receipt.json')),
+    ]);
+    t.diagnostic(`Preserved fictional PDF and selection receipt in ${artifactDir}`);
+  }
   if (process.env.CAREER_OPS_SMOKE_TELEGRAM === '1') {
     const telegram = makeTelegram(liveConfig);
     await telegram.check();
