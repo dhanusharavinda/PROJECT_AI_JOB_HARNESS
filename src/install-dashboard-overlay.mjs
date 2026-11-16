@@ -222,11 +222,56 @@ function installProjectPicker(source) {
       'import { ProjectPicker } from "@/components/project-picker";' + newline + 'import { ReferralContacts } from "@/components/referral-contacts";')
       .replace(/^( +)<ProjectPicker report=\{n\} company=\{company\} \/>$/gm,
         '$&' + newline + '$1<ReferralContacts company={company} />');
-  if (withReferrals.includes('import { LinkedinContact }')) return withReferrals;
-  return withReferrals.replace('import { ReferralContacts } from "@/components/referral-contacts";',
+  const complete = withReferrals.includes('import { LinkedinContact }') ? withReferrals : withReferrals.replace('import { ReferralContacts } from "@/components/referral-contacts";',
     'import { ReferralContacts } from "@/components/referral-contacts";' + newline + 'import { LinkedinContact } from "@/components/linkedin-contact";')
     .replace(/^( +)<ReferralContacts company=\{company\} \/>$/gm,
       '$&' + newline + '$1<LinkedinContact report={n} />');
+  if (complete.includes('const state = useHarnessPdfState(job, n, onDisk);')) return complete;
+  let recovery = replaceAnchor(complete,
+    'import { pdfButtonState, pdfJobRefreshesReport, type PdfFailure } from "@/lib/pdf-button-state.mjs";',
+    'import { pdfJobRefreshesReport, type PdfFailure } from "@/lib/pdf-button-state.mjs";' + newline
+      + 'import { useHarnessPdfState } from "@/components/use-harness-pdf-state";' + newline
+      + 'import { pdfFailureMessage } from "@/lib/harness-pdf-recovery.mjs";', pdfButtonPath);
+  recovery = replaceAnchor(recovery, '  const state = pdfButtonState(job, onDisk);',
+    '  const state = useHarnessPdfState(job, n, onDisk);', pdfButtonPath);
+  recovery = recovery.replace('<FailureNote failure={state.failure} jobQuery={jobQuery} />',
+    '<FailureNote failure={state.failure} jobQuery={jobQuery} savedCv={true} onRetry={generate} />')
+    .replace('<FailureNote failure={state.failure} jobQuery={jobQuery} />',
+      '<FailureNote failure={state.failure} jobQuery={jobQuery} savedCv={false} onRetry={generate} />');
+  return replaceAnchor(recovery, [
+    'function FailureNote({ failure, jobQuery }: { failure: PdfFailure; jobQuery: string }) {',
+    '  if (!failure) return null;',
+    '  return (',
+    '    <Link',
+    '      href={`/jobs/${failure.jobId}${jobQuery}`}',
+    '      role="alert"',
+    '      title="Open the run log"',
+    '      className="inline-flex max-w-md items-start gap-1 text-xs text-red-700 hover:underline dark:text-red-400"',
+    '    >',
+    '      <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />',
+    '      <span>CV not generated. {failure.reason}</span>',
+    '    </Link>',
+    '  );',
+    '}',
+  ].join(newline), [
+    'function FailureNote({ failure, jobQuery, savedCv, onRetry }: { failure: PdfFailure; jobQuery: string; savedCv: boolean; onRetry: () => void }) {',
+    '  if (!failure) return null;',
+    '  return (',
+    '    <span className="inline-flex flex-wrap items-center gap-2">',
+    '      <Link',
+    '        href={`/jobs/${failure.jobId}${jobQuery}`}',
+    '        role="alert"',
+    '        title="Open the run log"',
+    '        className="inline-flex max-w-md items-start gap-1 text-xs text-red-700 hover:underline dark:text-red-400"',
+    '      >',
+    '        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />',
+    '        <span>{savedCv ? "Last regeneration failed. Your saved CV is still available." : "CV not generated."} {pdfFailureMessage(failure.reason)}</span>',
+    '      </Link>',
+    '      <button type="button" onClick={onRetry} className={quietPill}>{savedCv ? "Retry regeneration" : "Retry CV"}</button>',
+    '    </span>',
+    '  );',
+    '}',
+  ].join(newline), pdfButtonPath);
 }
 
 function installJobControls(source) {
