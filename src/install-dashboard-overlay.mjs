@@ -18,6 +18,21 @@ const pdfButtonPath = 'components/generate-pdf-button.tsx';
 const pipelinePagePath = 'app/pipeline/page.tsx';
 const assistantRoutePath = 'app/api/assistant/route.ts';
 const spawnCliPath = 'lib/spawn-cli.mjs';
+const cvPdfRoutePath = 'app/api/cv-pdf/route.ts';
+
+function installDocumentDownloadName(source) {
+  if (source.includes('harnessDocumentName(selectors, located.file)')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  let result = replaceAnchor(source, 'import { cvPdfSelectors } from "@/lib/cv-pdf-query.mjs";',
+    'import { cvPdfSelectors } from "@/lib/cv-pdf-query.mjs";' + newline + 'import { harnessDocumentName } from "@/lib/harness-document-name";', cvPdfRoutePath);
+  result = replaceAnchor(result, 'function servePdf(file: string, downloadFlag: string | null): Response {',
+    'function servePdf(file: string, downloadFlag: string | null, downloadName: string): Response {', cvPdfRoutePath);
+  result = replaceAnchor(result, 'cvPdfDisposition(file, downloadFlag)', 'cvPdfDisposition(downloadName, downloadFlag)', cvPdfRoutePath);
+  result = replaceAnchor(result, '  const located = await locateTailoredPdf(cvPdfSelectors(req.nextUrl.searchParams));',
+    '  const selectors = cvPdfSelectors(req.nextUrl.searchParams);' + newline + '  const located = await locateTailoredPdf(selectors);', cvPdfRoutePath);
+  return replaceAnchor(result, 'return servePdf(located.file, req.nextUrl.searchParams.get("download"));',
+    'return servePdf(located.file, req.nextUrl.searchParams.get("download"), harnessDocumentName(selectors, located.file));', cvPdfRoutePath);
+}
 
 function installAssistantRoute(source) {
   if (source.includes('return runHarnessAssistant({ root: careerOpsRoot()')) return source;
@@ -397,6 +412,7 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
     [jobStorePath, installModelJobGate],
   ];
   if (overlayDir === defaultOverlayDir) transforms.push([todayPath, installSearchEntry], [portalsPagePath, installPortalsEditor],
+    [cvPdfRoutePath, installDocumentDownloadName],
     [pipelinePagePath, installKanban],
     [assistantRoutePath, installAssistantRoute], [spawnCliPath, installCliStdin],
     [pdfButtonPath, installProjectPicker],
