@@ -4,6 +4,7 @@ import { readFile, mkdir, mkdtemp, writeFile, stat, realpath, rename, rm, open }
 import { join, basename, relative, sep, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { providerSettings, runModelProvider } from './model-provider.mjs';
+import { preserveProfileLinks } from './cv-contact-links.mjs';
 import { optionalProjectJson, parseProjectSelection, projectDigest, projectSelectionInstructions, readProjectBank, resolveProjectSelection } from './project-selection.mjs';
 
 const minutes = 60_000;
@@ -212,6 +213,7 @@ function loadUpstream(careerOps) {
     'lib/linkedin-url.mjs',
     'url-key.mjs',
     'cv-title-check.mjs',
+    'lib/yaml-document.mjs',
   ];
   return Promise.all(modules.map(load)).then((exports) => Object.assign({}, ...exports));
 }
@@ -504,6 +506,8 @@ export function makeCareerOps(config, execute = run) {
     }
     const rawPayload = readJson(text.replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, '$1'));
     const payload = withoutEmDashes(rawPayload);
+    try { preserveProfileLinks(payload, helpers.loadYaml(files['config/profile.yml'] ?? '')); }
+    catch (error) { throw new TailoringError(error.message); }
     if (!payload?.candidate?.name || typeof payload.summary !== 'string' || !payload.summary.trim()) {
       throw new TailoringError('Career Ops returned an incomplete structured CV.');
     }
