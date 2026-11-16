@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Apply Companion</title><link rel="stylesheet" href="panel.css"></head>
+<body>
+  <header><div><h1>Apply Companion</h1><p>Local preparation. You submit.</p></div><span class="local-label">On this device</span></header>
+  <nav aria-label="Workspace"><button data-tab="review" aria-current="page">Review</button><button data-tab="profile">Profile &amp; resume</button><button data-tab="memory">Answers</button></nav>
+  <div id="status" role="status" aria-live="polite"></div>
+  <main>
+    <section id="review" aria-label="Application review">
+      <div class="section-heading"><h2>This application</h2><button id="scan">Scan page</button></div>
+      <p id="target">Open an application, then click the extension icon.</p>
+      <label class="check-line"><input type="checkbox" id="watch"> Watch for new fields while this panel is open</label>
+      <p class="hint">Review proposed values, answer anything missing, then fill selected fields. Choose Next and Submit yourself on the website. Consent always stays manual.</p>
+      <p id="coverage" class="notice" hidden></p>
+      <div id="plan"><div class="empty"><h3>Start with your resume</h3><p>Choose a resume and save your reviewed contact details in Profile &amp; resume. Then scan an application page.</p><button id="setup">Set up profile</button></div></div>
+      <div id="fill-bar" hidden><p id="selection-count"></p><button id="fill" class="primary">Fill selected fields</button><p class="hint">Filling shares these values with this website. Some websites save as you type.</p></div>
+    </section>
+    <section id="profile" aria-label="Profile and resume" hidden>
+      <h2>Your resume</h2><p class="hint">PDF or plain text, up to 3 MB. Parsing happens inside this extension. Nothing is sent to an AI service.</p>
+      <label for="resume-file">Choose resume</label><input type="file" id="resume-file" accept=".pdf,.txt,application/pdf,text/plain">
+      <div class="row"><p id="resume-name">No resume saved.</p><button id="remove-resume" class="quiet" hidden>Remove</button></div>
+      <details><summary>Read extracted text</summary><textarea id="resume-text" readonly rows="10" aria-label="Extracted resume text"></textarea><p class="hint">Scanned PDFs need OCR elsewhere. Extraction can miss text or links.</p></details>
+      <div id="suggestions" hidden><h3>Found in your resume</h3><p class="hint">Check each suggestion before copying it to your profile.</p><div id="suggestion-list"></div></div>
+      <h2>Reviewed profile</h2><p class="hint">Only saved fields are used. These facts are never inferred from unreviewed resume text. Leave unknown facts blank.</p>
+      <form id="profile-form"><div id="profile-fields"></div><label for="context">Additional context, for your reference</label><textarea id="context" rows="6" maxlength="30000" placeholder="Notes you want beside your application"></textarea><p class="hint">Context stays visible as a reference. Free-text questions need your own answer; no model invents one.</p><button type="submit" class="primary">Save reviewed profile</button></form>
+    </section>
+    <section id="memory" aria-label="Remembered answers" hidden>
+      <h2>Remembered answers</h2><p class="hint">Exact questions and choices only. Sensitive answers need your approval on every form. Consent is never filled.</p>
+      <div class="row"><button id="export">Export backup</button><label class="file-button" for="import">Import backup<input id="import" type="file" accept=".json,application/json"></label></div>
+      <p class="hint">Saved in this browser profile until you delete it or remove the extension. Backups include profile, context and answers, but no resume file. Keep them private.</p>
+      <div id="answers"></div>
+    </section>
+  </main>
+  <footer>LinkedIn and every LinkedIn subdomain are excluded. Embedded frames, custom widgets and final submission stay with you.</footer>
+  <script type="module" src="src/panel.mjs"></script>
+</body></html>

@@ -4,9 +4,18 @@ import { createHash, randomUUID } from 'node:crypto';
 
 export const linkedinExperienceChoices = ['internship', 'entry', 'associate', 'mid', 'senior', 'director', 'executive'];
 export const linkedinCityChoices = ['Dublin', 'Galway', 'Cork', 'Limerick', 'Waterford', 'Sligo', 'Kilkenny', 'Athlone', 'Maynooth', 'Letterkenny'];
+export const postSearchQueryLimit = 1000;
+
+export function buildPostSearchQueries(settings) {
+  if (!settings.postSearchByLocation) return [...settings.postQueries];
+  const unique = new Map(settings.postLocationKeywords.map(keyword => [keyword.trim().toLocaleLowerCase('en'), keyword.trim()]));
+  const locations = [...unique.values()].map(keyword => `"${keyword.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+  return settings.postQueries.map(query => `(${query.trim()}) AND (${locations.join(' OR ')})`);
+}
 
 export function postFilterKey(post, settings) {
-  return createHash('sha256').update(JSON.stringify({ version: 1, content: post.content,
+  return createHash('sha256').update(JSON.stringify({ version: 2, content: post.content,
+    locationKeywordFilter: settings.postLocationKeywordFilter, locationKeywords: settings.postLocationKeywords,
     scope: settings.postLocationScope, cities: [...settings.postCities].sort(), remote: settings.postRemoteEligibility,
     unknown: settings.postUnknownLocation, prefilter: settings.postKeywordPrefilter,
     required: settings.postRequiredPhrases, excluded: settings.postExcludePhrases,
@@ -24,6 +33,9 @@ export const linkedinDefaults = {
   jobsEnabled: false,
   jobKeywords: 'AI engineer OR machine learning engineer OR LLM engineer',
   jobLocation: 'Ireland',
+  jobGeoId: '',
+  jobDistanceMiles: null,
+  jobAutoConvertToAiSearch: true,
   jobSearchUrls: [],
   jobDatePosted: 'past24Hours',
   jobLimit: 20,
@@ -36,11 +48,18 @@ export const linkedinDefaults = {
   postQueries: ['hiring AI engineer', 'machine learning engineer vacancy', 'LLM engineer opening'],
   postAuthorUrls: [],
   postAuthorCompanies: [],
+  postAuthorKeywords: '',
+  postMentioningCompanies: [],
+  postSortBy: 'date',
+  postContentType: 'all',
   postRequiredPhrases: ['hiring', 'opening', 'vacancy', 'join our team', 'we are recruiting'],
   postExcludePhrases: ['course', 'webinar', 'newsletter'],
   postPostedLimit: '24h',
   postMaxPerQuery: 10,
   postIntervalMinutes: 30,
+  postLocationKeywordFilter: true,
+  postSearchByLocation: true,
+  postLocationKeywords: ['Ireland', 'Dublin', 'Galway', 'Cork'],
   postLocationScope: 'ireland',
   postCities: [],
   postRemoteEligibility: 'ireland',
@@ -71,9 +90,11 @@ function linkedinUrls(value, segment) {
 
 export function validateLinkedinSettings(input) {
   const value = Object.fromEntries(Object.keys(linkedinDefaults).map(key => [key, input?.[key]]));
-  if (!['jobsEnabled', 'postsEnabled', 'jobUnder10Applicants', 'jobSplitIreland', 'postAiEnabled', 'postKeywordPrefilter'].every(key => typeof value[key] === 'boolean')
+  if (!['jobsEnabled', 'postsEnabled', 'jobUnder10Applicants', 'jobSplitIreland', 'jobAutoConvertToAiSearch', 'postAiEnabled', 'postKeywordPrefilter', 'postLocationKeywordFilter', 'postSearchByLocation'].every(key => typeof value[key] === 'boolean')
     || typeof value.jobKeywords !== 'string' || !value.jobKeywords.trim() || value.jobKeywords.length > 500
     || typeof value.jobLocation !== 'string' || !value.jobLocation.trim() || value.jobLocation.length > 120
+    || typeof value.jobGeoId !== 'string' || !/^\d{0,30}$/.test(value.jobGeoId)
+    || (value.jobDistanceMiles !== null && (!Number.isInteger(value.jobDistanceMiles) || value.jobDistanceMiles < 0 || value.jobDistanceMiles > 500))
     || !linkedinUrls(value.jobSearchUrls, '/jobs/search') || value.jobSearchUrls.length > 5
     || !['past24Hours', 'pastWeek', 'pastMonth', 'anyTime'].includes(value.jobDatePosted)
     || !Number.isInteger(value.jobLimit) || value.jobLimit < 1 || value.jobLimit > 50
@@ -84,11 +105,16 @@ export function validateLinkedinSettings(input) {
     || !strings(value.postQueries, 10, 500) || value.postQueries.length === 0
     || !linkedinUrls(value.postAuthorUrls, '/') || value.postAuthorUrls.length > 10
     || !strings(value.postAuthorCompanies, 20, 120)
+    || typeof value.postAuthorKeywords !== 'string' || value.postAuthorKeywords.length > 500 || /[\p{Cc}\p{Cf}]/u.test(value.postAuthorKeywords)
+    || !strings(value.postMentioningCompanies, 20, 120)
+    || !['date', 'relevance'].includes(value.postSortBy)
+    || !['all', 'jobs', 'videos', 'images', 'documents'].includes(value.postContentType)
     || !strings(value.postRequiredPhrases, 20, 120) || value.postRequiredPhrases.length === 0
     || !strings(value.postExcludePhrases, 20, 120)
     || !['1h', '24h', 'week', 'month'].includes(value.postPostedLimit)
     || !Number.isInteger(value.postMaxPerQuery) || value.postMaxPerQuery < 1 || value.postMaxPerQuery > 50
     || !Number.isInteger(value.postIntervalMinutes) || value.postIntervalMinutes < 30 || value.postIntervalMinutes > 1440
+    || !strings(value.postLocationKeywords, 30, 100) || ((value.postLocationKeywordFilter || value.postSearchByLocation) && !value.postLocationKeywords.length)
     || !['ireland', 'cities'].includes(value.postLocationScope)
     || !strings(value.postCities, linkedinCityChoices.length, 30)
     || value.postCities.some(city => !linkedinCityChoices.includes(city))
@@ -103,6 +129,7 @@ export function validateLinkedinSettings(input) {
     || !Number.isFinite(value.perRunCapUsd) || value.perRunCapUsd < 0.01 || value.perRunCapUsd > 5
     || !Number.isFinite(value.monthlyCapUsd) || value.monthlyCapUsd < value.perRunCapUsd || value.monthlyCapUsd > 200) return null;
   if (value.postAuthorUrls.some(item => !/^\/((in|company)\/)/.test(new URL(item).pathname))) return null;
+  if (buildPostSearchQueries(value).some(query => query.length > postSearchQueryLimit)) return null;
   return value;
 }
 

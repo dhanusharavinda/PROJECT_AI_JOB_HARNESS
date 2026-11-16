@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { runPaidActor } from './apify-client.mjs';
 import { canonicalJobUrl, jobIdentity } from './state.mjs';
 import { makeCareerOps } from './career-ops.mjs';
-import { postFilterKey, readApifyToken, readLinkedinSettings } from './linkedin-settings.mjs';
+import { postFilterKey, readApifyToken, readLinkedinSettings, buildPostSearchQueries, postSearchQueryLimit } from './linkedin-settings.mjs';
 import { filterLinkedinPosts } from './linkedin-post-filter.mjs';
 
 const ireland = /\b(?:ireland|dublin|cork|galway|limerick|waterford|sligo|kilkenny|athlone|maynooth|letterkenny)\b/i;
@@ -142,24 +142,43 @@ export function linkedinJobInput(settings) {
     ...(settings.jobSearchUrls.length ? { urls: settings.jobSearchUrls } : {
       keywords: settings.jobKeywords + (experience.length ? `; experience levels: ${experience.join(' OR ')}` : ''),
       location: settings.jobLocation, datePosted: settings.jobDatePosted,
+      ...(settings.jobGeoId ? { geoId: settings.jobGeoId } : {}),
+      ...(settings.jobDistanceMiles !== null ? { distance: settings.jobDistanceMiles } : {}),
       under10Applicants: settings.jobUnder10Applicants, companyIds: settings.jobCompanyIds,
     }),
     limitPerSource: settings.jobLimit, scrapeCompany: false,
     splitByLocation: !settings.jobSearchUrls.length && settings.jobSplitIreland,
     ...(!settings.jobSearchUrls.length && settings.jobSplitIreland ? { splitCountry: 'IE' } : {}),
-    autoConvertToAiSearch: true,
+    autoConvertToAiSearch: settings.jobAutoConvertToAiSearch,
   };
 }
 
-export async function scanLinkedinSources({ config, state, now = Date.now, runActor = runPaidActor, runPostModel, force = false }) {
+export function linkedinPostInput(settings) {
+  const searchQueries = buildPostSearchQueries(settings);
+  if (searchQueries.some(query => !query.trim() || query.length > postSearchQueryLimit)) {
+    throw new Error('Shorten the post queries or location keywords. Each combined search must be at most 1,000 characters.');
+  }
+  return {
+    searchQueries, maxPosts: settings.postMaxPerQuery, postedLimit: settings.postPostedLimit,
+    sortBy: settings.postSortBy, contentType: settings.postContentType,
+    ...(settings.postAuthorUrls.length ? { authorUrls: settings.postAuthorUrls } : {}),
+    ...(settings.postAuthorCompanies.length ? { authorsCompanies: settings.postAuthorCompanies } : {}),
+    ...(settings.postAuthorKeywords ? { authorKeywords: settings.postAuthorKeywords } : {}),
+    ...(settings.postMentioningCompanies.length ? { mentioningCompany: settings.postMentioningCompanies } : {}),
+    profileScraperMode: 'short', scrapeComments: false, scrapeReactions: false,
+  };
+}
+
+export async function scanLinkedinSources({ config, state, now = Date.now, runActor = runPaidActor, runPostModel, force = false,
+  sources = ['jobs', 'posts'] }) {
   const settings = readLinkedinSettings(config.dataRoot);
   const token = readApifyToken(config.dataRoot);
   const summary = { jobs: 0, posts: 0, postsAccepted: 0, postsReview: 0, postsRejected: 0, warnings: [] };
   const due = (key, enabled, minutes) => enabled && (force || !state.get(key) || now() - Number(state.get(key)) >= minutes * 60_000);
-  const jobsDue = due('last_linkedin_jobs_attempt', settings.jobsEnabled, settings.jobIntervalMinutes);
-  const postsDue = due('last_linkedin_posts_attempt', settings.postsEnabled, settings.postIntervalMinutes);
+  const jobsDue = sources.includes('jobs') && due('last_linkedin_jobs_attempt', settings.jobsEnabled, settings.jobIntervalMinutes);
+  const postsDue = sources.includes('posts') && due('last_linkedin_posts_attempt', settings.postsEnabled, settings.postIntervalMinutes);
   if (!jobsDue && !postsDue) return summary;
-  const receipt = { startedAt: new Date(now()).toISOString(), finishedAt: null,
+  const receipt = { startedAt: new Date(now()).toISOString(), finishedAt: null, sources,
     jobs: { due: jobsDue, attempted: false, completed: false, fetched: 0, admitted: 0 },
     posts: { due: postsDue, attempted: false, completed: false, fetched: 0, added: 0, accepted: 0, review: 0, rejected: 0 },
     warnings: summary.warnings };
@@ -173,7 +192,7 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
     const input = linkedinJobInput(settings);
     const items = await paid(state, settings, token, 'curious_coder/linkedin-jobs-scraper', input, runActor);
     receipt.jobs.fetched = items.length;
-    const { isAggregatorUrl } = await import(pathToFileURL(join(config.careerOps, 'url-key.mjs')).href);
+    const { isAggregatorUrl, canonicalJobKey } = await import(pathToFileURL(join(config.careerOps, 'url-key.mjs')).href);
     const jobs = items.map(item => normalizeJob(item, new Date(now()).toISOString())).filter(Boolean).map(job => {
       const apply = job.applyUrl && new URL(job.applyUrl);
       const direct = apply && !isAggregatorUrl(apply.href) && apply.pathname !== '/'
@@ -181,17 +200,24 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
       return { ...job, sourceUrl: job.url, url: direct ? job.applyUrl : job.url };
     });
     const careerOps = makeCareerOps(config);
-    const before = new Set((await careerOps.readPending()).map(job => canonicalJobUrl(job.url)));
+    const before = new Set((await careerOps.readPending()).map(job => canonicalJobKey(job.url)));
     const scanModule = await import(pathToFileURL(join(config.careerOps, 'scan.mjs')).href);
     const paths = { pipelinePath: join(config.dataRoot, 'data', 'pipeline.md'),
       scanHistoryPath: join(config.dataRoot, 'data', 'scan-history.tsv'),
       applicationsPath: join(config.dataRoot, 'data', 'applications.md') };
     const { seen, identityPromotableUrls } = scanModule.loadSeenUrls({}, paths);
-    const unseen = jobs.filter(job => !scanModule.isOfferSeen(job, seen, identityPromotableUrls));
+    const batchKeys = new Set();
+    const unseen = jobs.filter(job => {
+      const key = canonicalJobKey(job.url);
+      if (batchKeys.has(key) || scanModule.isOfferSeen(job, seen, identityPromotableUrls)) return false;
+      batchKeys.add(key); return true;
+    });
+    receipt.jobs.eligible = jobs.length;
+    receipt.jobs.duplicates = jobs.length - unseen.length;
     await scanModule.appendToPipeline(unseen.map(({ jd, posterProfileUrl, posterName, capturedAt, applyUrl,
       companyLinkedinUrl, companyWebsite, source, postedAt, ...row }) => ({ ...row,
       postedAt: postedAt ? Date.parse(postedAt) : undefined })), paths);
-    const after = new Set((await careerOps.readPending()).map(job => canonicalJobUrl(job.url)));
+    const after = new Set((await careerOps.readPending()).map(job => canonicalJobKey(job.url)));
     const details = await readLinkedinJobDetails(config.dataRoot);
     for (const job of jobs) {
       const detail = { title: job.title, company: job.company, companyLinkedinUrl: job.companyLinkedinUrl,
@@ -200,7 +226,8 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
         sourceUrl: job.sourceUrl, jobUrl: job.url, capturedAt: job.capturedAt };
       details[job.url] = detail;
       details[job.sourceUrl] = detail;
-      if (after.has(job.url) && !before.has(job.url)) summary.jobs += state.add(job, 'queued', now());
+      const key = canonicalJobKey(job.url);
+      if (after.has(key) && !before.has(key)) summary.jobs += state.add(job, 'queued', now());
       state.attachJob(job);
     }
     await atomicJson(detailsPath(config.dataRoot), details);
@@ -210,15 +237,9 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
   if (postsDue) tasks.push((async () => {
     state.set('last_linkedin_posts_attempt', now());
     receipt.posts.attempted = true;
-    const input = {
-      searchQueries: settings.postQueries,
-      maxPosts: settings.postMaxPerQuery,
-      postedLimit: settings.postPostedLimit,
-      sortBy: 'date',
-      ...(settings.postAuthorUrls.length ? { authorUrls: settings.postAuthorUrls } : {}),
-      ...(settings.postAuthorCompanies.length ? { authorsCompanies: settings.postAuthorCompanies } : {}),
-      profileScraperMode: 'short', scrapeComments: false, scrapeReactions: false,
-    };
+    const input = linkedinPostInput(settings);
+    receipt.posts.searchByLocation = settings.postSearchByLocation;
+    receipt.posts.searchQueries = input.searchQueries;
     const items = await paid(state, settings, token, 'harvestapi/linkedin-post-search', input, runActor);
     receipt.posts.fetched = items.length;
     const previous = await readLinkedinPosts(config.dataRoot);
@@ -250,14 +271,9 @@ export async function reclassifyLinkedinPosts({ config, runPostModel, now = Date
   const settings = readLinkedinSettings(config.dataRoot);
   const saved = await readLinkedinPosts(config.dataRoot);
   const summary = { operation: 'filter-saved-posts', startedAt: new Date(now()).toISOString(), finishedAt: null,
-    provider: settings.postAiProvider, model: settings.postAiModel, total: saved.length, attempted: 0,
+    provider: settings.postAiEnabled ? settings.postAiProvider : null, model: settings.postAiEnabled ? settings.postAiModel : null,
+    aiEnabled: settings.postAiEnabled, locationKeywordFilter: settings.postLocationKeywordFilter, total: saved.length, attempted: 0,
     reused: 0, accepted: 0, review: 0, rejected: 0, pending: 0, warnings: [] };
-  if (!settings.postAiEnabled) {
-    summary.blocked = true;
-    summary.warnings.push({ code: 'ai_filter_disabled', message: 'Enable AI post filtering and choose a provider and model in Config first.' });
-    summary.finishedAt = new Date(now()).toISOString();
-    return summary;
-  }
   summary.reused = saved.filter(post => post.classification?.key === postFilterKey(post, settings)
     && !post.classification.retryable).length;
   const filtered = await filterLinkedinPosts({ posts: saved, settings, config, now, runModel: runPostModel });

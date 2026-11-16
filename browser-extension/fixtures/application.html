@@ -1,0 +1,18 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Local application test</title><style>body{max-width:680px;margin:36px auto;padding:0 24px;font:16px/1.5 system-ui;color:#20343e}label,fieldset{display:block;margin:20px 0}input:not([type=checkbox]):not([type=radio]),select,textarea{display:block;padding:9px;width:100%;box-sizing:border-box}button{padding:10px 15px}fieldset label{margin:9px 0}.notice{background:#e6eff4;padding:14px}#submit-status{font-weight:600}</style></head><body>
+<h1>Local application fixture</h1><p class="notice">Synthetic employer form for testing. This page sends no application or personal information anywhere. The Submit button only changes a local counter.</p>
+<form id="application">
+<label>First name <input id="first" name="first" autocomplete="given-name" required></label>
+<label>Last name <input id="last" name="last" autocomplete="family-name" required></label>
+<label>Email address <input id="email" name="email" type="email" required></label>
+<label>Phone <input id="phone" type="tel"></label>
+<label>Country <select id="country"><option value="">Choose country</option><option value="IE">Ireland</option><option value="GB">United Kingdom</option></select></label>
+<label>Portfolio URL <input id="website" type="url"></label>
+<label>Resume <input id="resume" type="file" accept="application/pdf,.txt"></label>
+<fieldset><legend>Do you have the right to work in Ireland?</legend><label><input type="radio" name="work" value="yes">Yes</label><label><input type="radio" name="work" value="no">No</label></fieldset>
+<label>Expected annual salary (EUR) <input id="salary"></label>
+<label>Why does this role interest you? <textarea id="motivation"></textarea></label>
+<label><input id="consent" type="checkbox" required> I agree to the privacy policy</label>
+<button type="button" id="add-question">Reveal another question</button>
+<div id="extra"></div>
+<button type="submit" id="submit">Submit application</button>
+</form><p id="submit-status">Submission count: 0</p><script src="application.js"></script></body></html>

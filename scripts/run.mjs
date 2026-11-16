@@ -10,12 +10,13 @@ import { ensureDashboardDependencies } from '../src/dashboard-dependencies.mjs';
 import { providerSettings } from '../src/model-provider.mjs';
 import { readJobSettings } from '../src/job-settings.mjs';
 import { scanLinkedinSources, researchLinkedinJob, reclassifyLinkedinPosts } from '../src/linkedin-discovery.mjs';
+import { runJobPipeline } from '../src/job-pipeline.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
 async function main() {
   if (command === 'help') {
-    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | linkedin-once | linkedin-due | linkedin-filter | linkedin-research <company|poster> <job URL> <company name> | gmail-once | eventbrite-once | test-telegram');
+    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | job-pipeline | linkedin-once | linkedin-posts-once | linkedin-due | linkedin-filter | linkedin-research <company|poster> <job URL> <company name> | gmail-once | eventbrite-once | test-telegram');
     return;
   }
 
@@ -86,6 +87,11 @@ async function main() {
 
   const state = openState(config.stateDir);
   try {
+    if (command === 'job-pipeline') {
+      const { makeCareerOps } = await import('../src/career-ops.mjs');
+      console.log(JSON.stringify(await runJobPipeline({ config, state, careerOps: makeCareerOps(config) })));
+      return;
+    }
     if (command === 'linkedin-filter') {
       if (!state.acquire('tick')) {
         console.log(JSON.stringify({ operation: 'filter-saved-posts', blocked: true,
@@ -104,9 +110,10 @@ async function main() {
       } finally { state.release('tick'); }
       return;
     }
-    if (command === 'linkedin-once' || command === 'linkedin-due') {
+    if (command === 'linkedin-once' || command === 'linkedin-due' || command === 'linkedin-posts-once') {
       if (!state.acquire('tick')) throw new Error('The worker is already running. Retry after this tick.');
-      try { console.log(JSON.stringify(await scanLinkedinSources({ config, state, force: command === 'linkedin-once' }))); }
+      try { console.log(JSON.stringify(await scanLinkedinSources({ config, state, force: command !== 'linkedin-due',
+        ...(command === 'linkedin-posts-once' ? { sources: ['posts'] } : {}) }))); }
       finally { state.release('tick'); }
       return;
     }

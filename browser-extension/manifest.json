@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Apply Companion, local review",
+  "version": "0.1.0",
+  "description": "Prepare application fields from your reviewed profile. Local resume parsing and answer memory. You submit manually. LinkedIn is excluded.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting", "storage", "sidePanel"],
+  "background": { "service_worker": "src/background.mjs", "type": "module" },
+  "action": { "default_title": "Review this application" },
+  "side_panel": { "default_path": "panel.html" },
+  "options_page": "panel.html",
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  }
+}

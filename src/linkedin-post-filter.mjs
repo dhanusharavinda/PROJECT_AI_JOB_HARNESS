@@ -11,14 +11,24 @@ const INPUT_LIMIT = 90_000;
 const ireland = /\b(?:ireland|dublin|galway|cork|limerick|waterford|sligo|kilkenny|athlone|maynooth|letterkenny)\b/i;
 const scopes = ['ireland', 'remote_ireland', 'remote_eu', 'remote_worldwide', 'outside', 'unknown'];
 
+export function matchLocationKeyword(content, keywords) {
+  for (const keyword of keywords) {
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu').exec(content);
+    if (match) return match[0];
+  }
+  return null;
+}
+
 function decision(settings, key, checkedAt, status, reason, fields = {}) {
-  return { key, checkedAt, status, reason, provider: settings.postAiEnabled ? settings.postAiProvider : null,
-    model: settings.postAiEnabled ? settings.postAiModel : null, intent: 'unclear', location: 'unknown',
+  return { key, checkedAt, status, reason, provider: null,
+    model: null, intent: 'unclear', location: 'unknown',
     city: null, hiringEvidence: '', locationEvidence: '', ...fields };
 }
 
 export function validatePostDecision(value, post, settings, key, checkedAt) {
-  const review = reason => decision(settings, key, checkedAt, 'review', reason);
+  const ai = { method: 'ai', provider: settings.postAiProvider, model: settings.postAiModel };
+  const review = reason => decision(settings, key, checkedAt, 'review', reason, ai);
   if (!value || !['opening', 'not_opening', 'unclear'].includes(value.intent)
     || !scopes.includes(value.location) || typeof value.reason !== 'string'
     || typeof value.hiringEvidence !== 'string' || typeof value.locationEvidence !== 'string'
@@ -39,7 +49,7 @@ export function validatePostDecision(value, post, settings, key, checkedAt) {
   if (scope === 'remote_eu' && !/\b(?:eu|eea|europe|european union)\b/i.test(location)) scope = 'unknown';
   if (scope === 'remote_worldwide' && !/\b(?:worldwide|world wide|anywhere|globally|global)\b/i.test(location)) scope = 'unknown';
   const city = value.city && new RegExp(`\\b${value.city}\\b`, 'i').test(location) ? value.city : null;
-  const fields = { intent: value.intent, location: scope, city, hiringEvidence: hiring, locationEvidence: location };
+  const fields = { ...ai, intent: value.intent, location: scope, city, hiringEvidence: hiring, locationEvidence: location };
   const finish = (status, reason) => decision(settings, key, checkedAt, status, reason, fields);
   if (value.intent === 'not_opening') return finish('rejected', 'The post does not describe a current opening.');
   if (scope === 'outside') return finish('rejected', 'The stated job location is outside the selected area.');
@@ -118,7 +128,19 @@ export async function filterLinkedinPosts({ posts, settings, config = {}, runMod
         return classify('rejected', excluded ? `Keyword prefilter matched excluded phrase: ${excluded}.` : 'Keyword prefilter found none of your hiring phrases.', { method: 'keyword' });
       }
     }
-    if (!settings.postAiEnabled) return classify('review', 'AI filtering is off. Opening and location need review.', { method: 'disabled' });
+    const locationMatch = settings.postLocationKeywordFilter
+      ? matchLocationKeyword(post.content, settings.postLocationKeywords) : null;
+    if (settings.postLocationKeywordFilter && !locationMatch) {
+      return classify('rejected', 'No configured location keyword appears in the post text.', { method: 'location-keyword' });
+    }
+    if (!settings.postAiEnabled) {
+      if (locationMatch) {
+        return classify('accepted', 'Location keyword matched. Opening and location eligibility have not been verified.', {
+          method: 'location-keyword', location: 'keyword_match', locationEvidence: locationMatch,
+        });
+      }
+      return classify('review', 'AI and location keyword filtering are off. Review the opening and location.', { method: 'disabled' });
+    }
     if (batch.length >= BATCH_LIMIT || size + post.content.length > INPUT_LIMIT) {
       return classify('review', 'Waiting for the next bounded AI batch.', { retryable: true });
     }

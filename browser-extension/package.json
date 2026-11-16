@@ -1,0 +1,15 @@
+{
+  "name": "apply-companion-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "vendor": "node scripts/vendor-pdf.mjs",
+    "fixture": "node scripts/fixture-server.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^27.4.0",
+    "pdfjs-dist": "6.5.438"
+  }
+}

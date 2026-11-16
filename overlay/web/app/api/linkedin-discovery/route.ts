@@ -68,7 +68,7 @@ export async function POST(request: Request) {
     if (!root || !readApifyToken(careerOpsRoot())) return Response.json({ error: "Save your Apify token first." }, { status: 400, headers });
     try {
       const script = join(root, "scripts", "run.mjs");
-      const { stdout } = await run(process.execPath, [script, "linkedin-once"], {
+      const { stdout } = await run(process.execPath, [script, "linkedin-posts-once"], {
         cwd: root, env: process.env, windowsHide: true, timeout: 400_000, maxBuffer: 1_000_000,
       });
       return Response.json({ result: JSON.parse(stdout), posts: posts(readLinkedinSettings(careerOpsRoot())) }, { headers });

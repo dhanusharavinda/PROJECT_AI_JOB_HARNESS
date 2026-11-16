@@ -6,9 +6,12 @@ import { Button } from "@/components/ui/button";
 
 type Settings = {
   jobsEnabled: boolean; jobKeywords: string; jobLocation: string; jobSearchUrls: string[];
+  jobGeoId: string; jobDistanceMiles: number | null; jobAutoConvertToAiSearch: boolean;
   jobDatePosted: string; jobLimit: number; jobIntervalMinutes: number;
   jobUnder10Applicants: boolean; jobCompanyIds: string[]; jobSplitIreland: boolean; jobExperienceLevels: string[];
   postsEnabled: boolean; postQueries: string[]; postAuthorUrls: string[]; postAuthorCompanies: string[];
+  postAuthorKeywords: string; postMentioningCompanies: string[]; postSortBy: string; postContentType: string;
+  postLocationKeywordFilter: boolean; postSearchByLocation: boolean; postLocationKeywords: string[];
   postRequiredPhrases: string[]; postExcludePhrases: string[]; postPostedLimit: string;
   postMaxPerQuery: number; postIntervalMinutes: number;
   postLocationScope: string; postCities: string[]; postRemoteEligibility: string; postUnknownLocation: string;
@@ -22,7 +25,7 @@ const cities = ["Dublin", "Galway", "Cork", "Limerick", "Waterford", "Sligo", "K
 const experience = [["internship", "Internship"], ["entry", "Entry level"], ["associate", "Associate"], ["mid", "Mid level"], ["senior", "Senior"], ["director", "Director"], ["executive", "Executive"]];
 const lines = (value: string) => value.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
 const listKeys = ["jobSearchUrls", "jobCompanyIds", "postQueries", "postAuthorUrls",
-  "postAuthorCompanies", "postRequiredPhrases", "postExcludePhrases"] as const;
+  "postAuthorCompanies", "postRequiredPhrases", "postExcludePhrases", "postMentioningCompanies", "postLocationKeywords"] as const;
 type ListKey = typeof listKeys[number];
 const textFields = (settings: Settings) => Object.fromEntries(
   listKeys.map(key => [key, settings[key].join("\n")]),
@@ -119,9 +122,15 @@ export function LinkedinSettingsPanel() {
         <p className="text-xs text-muted">Apify chooses cities across Ireland and replaces the location above. The result limit applies to each search, so splitting may collect more jobs and reach the per-run cap sooner. The same per-run and monthly caps still apply. It does not select only Dublin or Galway.</p>
         <details className="space-y-3 rounded-md border border-border p-3"><summary className="cursor-pointer text-sm font-medium">More LinkedIn job filters</summary>
           <div className="mt-3 space-y-3">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className={label}>LinkedIn Geo ID, optional<input className={field} disabled={urlMode || settings.jobSplitIreland} inputMode="numeric" value={settings.jobGeoId} onChange={event => edit("jobGeoId", event.target.value)} /></label>
+              <label className={label}>Search radius (miles), optional<input className={field} disabled={urlMode} type="number" min={0} max={500} value={settings.jobDistanceMiles ?? ""} onChange={event => edit("jobDistanceMiles", event.target.value === "" ? null : event.target.valueAsNumber)} /></label>
+            </div>
+            <p className="text-xs text-muted">A Geo ID from a LinkedIn search URL takes precedence over the location name. Leave both optional fields blank for LinkedIn defaults. Jobs are still admitted only when their returned location identifies Ireland.</p>
             <label className={label}>Company IDs, one per line<textarea className={field} disabled={urlMode} rows={2} value={listText.jobCompanyIds ?? ""} onChange={event => editLines("jobCompanyIds", event.target.value)} /></label>
             <label className={label}>LinkedIn Jobs search URLs, one per line<textarea className={field} rows={3} value={listText.jobSearchUrls ?? ""} onChange={event => editLines("jobSearchUrls", event.target.value)} /></label>
-            <p className="text-xs text-muted">Search URLs override search terms, location, experience, date, applicant and company fields. City splitting is disabled in URL mode to preserve URL locations. The result limit and spending caps still apply. The actor converts older LinkedIn filters into search terms where necessary.</p>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobAutoConvertToAiSearch} onChange={event => edit("jobAutoConvertToAiSearch", event.target.checked)} /> Convert legacy URLs to LinkedIn AI search format</label>
+            <p className="text-xs text-muted">Search URLs override the structured search fields. City splitting is disabled in URL mode. Conversion rewrites unsupported legacy filters as search terms for LinkedIn, it does not call your AI provider. Experience, job type, workplace, salary and sort are not strict filters in the actor's current search format.</p>
           </div>
         </details>
       </fieldset>
@@ -129,6 +138,17 @@ export function LinkedinSettingsPanel() {
       <fieldset disabled={busy} className="space-y-4 border-b border-border pb-6">
         <legend className="font-semibold text-foreground">LinkedIn hiring posts</legend>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postsEnabled} onChange={event => edit("postsEnabled", event.target.checked)} /> Search recruiter and hiring posts</label>
+        <div className="space-y-3">
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postSearchByLocation} onChange={event => edit("postSearchByLocation", event.target.checked)} /> Add location keywords to LinkedIn post searches</label>
+          <p className="max-w-prose text-xs text-muted">Narrows collection by adding a quoted OR group of these locations to each search query. Your saved base queries stay unchanged. This uses LinkedIn query targeting, not a dedicated location filter or AI. It can miss eligible remote roles that omit these words. Turn it off for broader collection. Each combined query is limited to 1,000 characters.</p>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postLocationKeywordFilter} onChange={event => edit("postLocationKeywordFilter", event.target.checked)} /> Filter post text by location keywords</label>
+          <label className={label}>Location keywords, one per line<textarea className={field} rows={4} disabled={!settings.postLocationKeywordFilter && !settings.postSearchByLocation} value={listText.postLocationKeywords ?? ""} onChange={event => editLines("postLocationKeywords", event.target.value)} /></label>
+          <p className="max-w-prose text-xs text-muted">Free local matching, case insensitive, matches any listed keyword as a complete word or phrase. Defaults: Ireland, Dublin, Galway, Cork. Missing keywords move a post to Rejected before any optional AI check. Matches show the exact word found, not a verified vacancy location. These checks run after collection and do not reduce the Apify scrape charge.</p>
+        </div>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postAiEnabled} onChange={event => edit("postAiEnabled", event.target.checked)} /> Use AI to additionally check openings and location</label>
+        <p className="text-sm font-medium">Post AI: {settings.postAiEnabled ? `enabled, ${settings.postAiProvider}${settings.postAiModel ? ` / ${settings.postAiModel}` : ", choose a model"}` : settings.postLocationKeywordFilter ? "off, keyword matching only" : "off, location filtering disabled"}</p>
+        <fieldset disabled={!settings.postAiEnabled} className="space-y-4">
+        <legend className="text-sm font-medium">Optional AI eligibility policy</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className={label}>Eligible job location<select className={field} value={settings.postLocationScope} onChange={event => { edit("postLocationScope", event.target.value); if (event.target.value === "cities" && !settings.postCities.length) edit("postCities", ["Dublin", "Galway"]); }}><option value="ireland">Republic of Ireland, any city</option><option value="cities">Selected Irish cities</option></select></label>
           <label className={label}>Remote roles eligible from Ireland<select className={field} value={settings.postRemoteEligibility} onChange={event => edit("postRemoteEligibility", event.target.value)}><option value="none">Exclude remote roles</option><option value="ireland">Explicitly open to Ireland</option><option value="eu">Also EU / Europe-wide remote</option><option value="worldwide">Also worldwide remote</option></select></label>
@@ -136,15 +156,15 @@ export function LinkedinSettingsPanel() {
         </div>
         {settings.postLocationScope === "cities" && <fieldset className="space-y-2"><legend className="text-sm font-medium">Eligible cities, choose at least one</legend><div className="flex flex-wrap gap-x-5 gap-y-2">{cities.map(city => <label key={city} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postCities.includes(city)} onChange={() => edit("postCities", toggle(settings.postCities, city))} />{city}</label>)}</div></fieldset>}
         <p className="text-xs text-muted">Location must refer to the vacancy in the post. An author location, company headquarters or the word “remote” alone is not evidence of eligibility from Ireland. These controls classify collected posts; they do not expand the Apify search queries.</p>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postAiEnabled} onChange={event => edit("postAiEnabled", event.target.checked)} /> Use AI to check openings and location</label>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className={label}>AI provider<select className={field} value={settings.postAiProvider} onChange={event => { edit("postAiProvider", event.target.value); edit("postAiModel", ""); }}><option value="codex">Codex CLI</option><option value="ollama">Ollama, local model</option><option value="deepseek">DeepSeek API</option></select></label>
           <label className={label}>Exact model name<input className={field} required={settings.postAiEnabled} value={settings.postAiModel} placeholder={settings.postAiProvider === "ollama" ? "Installed local model, including tag" : "Model available to your selected provider"} onChange={event => edit("postAiModel", event.target.value)} /></label>
         </div>
+        </fieldset>
         <p className="text-xs text-muted">AI is opt-in and sends post text to the provider you select. Codex uses your CLI sign-in, Ollama requires an installed local model, and DeepSeek uses your saved API configuration. One batch checks up to 30 new or changed posts per scan; unchanged decisions are cached. Failures stay in review without switching providers. AI usage is separate from Apify spending caps.</p>
-        <p className="text-xs text-muted">Explore shows accepted posts, a review queue, and rejected posts with source excerpts. With AI off, collected posts need review. These checks can be wrong, so open the source before applying.</p>
+        <p className="text-xs text-muted">Explore shows keyword matches or AI accepted posts, a review queue, and rejected posts with source excerpts. AI settings apply only while AI is enabled. Open the original post to confirm the vacancy.</p>
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className={label}>Search queries, one per line<textarea className={field} rows={4} value={listText.postQueries ?? ""} onChange={event => editLines("postQueries", event.target.value)} /></label>
+          <label className={label}>Base search queries, one per line<textarea className={field} rows={4} value={listText.postQueries ?? ""} onChange={event => editLines("postQueries", event.target.value)} /></label>
           <label className={label}>Author companies, one per line<textarea className={field} rows={4} value={listText.postAuthorCompanies ?? ""} onChange={event => editLines("postAuthorCompanies", event.target.value)} /></label>
           <label className={label}>Author profile or company URLs<textarea className={field} rows={3} value={listText.postAuthorUrls ?? ""} onChange={event => editLines("postAuthorUrls", event.target.value)} /></label>
           <div className="space-y-4">
@@ -153,6 +173,13 @@ export function LinkedinSettingsPanel() {
             <label className={label}>Check interval (minutes)<input className={field} type="number" min={30} max={1440} value={settings.postIntervalMinutes} onChange={event => edit("postIntervalMinutes", event.target.valueAsNumber)} /></label>
           </div>
         </div>
+        <details className="space-y-3 rounded-md border border-border p-3"><summary className="cursor-pointer text-sm font-medium">More post search controls</summary><div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <label className={label}>Search order<select className={field} value={settings.postSortBy} onChange={event => edit("postSortBy", event.target.value)}><option value="date">Newest first</option><option value="relevance">Most relevant</option></select></label>
+          <label className={label}>Post content type<select className={field} value={settings.postContentType} onChange={event => edit("postContentType", event.target.value)}><option value="all">All posts, includes plain-text hiring posts</option><option value="jobs">Posts containing LinkedIn job content</option><option value="videos">Videos</option><option value="images">Images</option><option value="documents">Documents</option></select></label>
+          <label className={label}>Author headline or job-title keywords<input className={field} value={settings.postAuthorKeywords} onChange={event => edit("postAuthorKeywords", event.target.value)} /></label>
+          <label className={label}>Mentioned company names, one per line<textarea className={field} rows={3} value={listText.postMentioningCompanies ?? ""} onChange={event => editLines("postMentioningCompanies", event.target.value)} /></label>
+          <p className="text-xs text-muted sm:col-span-2">The post actor has no dedicated location filter. The location search checkbox adds quoted terms to your base queries before collection; the local keyword checkbox checks returned text afterward. Author filters refer to the person posting, not the vacancy location. Company enrichment, comments and reactions stay off to limit cost.</p>
+        </div></details>
         <details className="space-y-3 rounded-md border border-border p-3"><summary className="cursor-pointer text-sm font-medium">Optional keyword prefilter</summary><div className="mt-3 space-y-3">
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postKeywordPrefilter} onChange={event => edit("postKeywordPrefilter", event.target.checked)} /> Reject keyword mismatches before AI</label>
           <p className="text-xs text-muted">This is a literal word check. It can exclude real openings that use different wording. Rejected posts remain visible in Explore.</p>

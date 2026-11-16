@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterLinkedinPosts, validatePostDecision } from '../src/linkedin-post-filter.mjs';
+import { filterLinkedinPosts, validatePostDecision, matchLocationKeyword } from '../src/linkedin-post-filter.mjs';
 import { linkedinDefaults, postFilterKey, currentPostClassification, validateLinkedinSettings } from '../src/linkedin-settings.mjs';
 
 const settings = { ...linkedinDefaults, postAiEnabled: true, postAiProvider: 'ollama', postAiModel: 'test-model:local' };
@@ -63,7 +63,9 @@ test('AI off and provider failures preserve posts for review without a fallback 
   const runModel = async ({ settings: selection }) => { calls++; assert.equal(selection.postAiProvider, 'ollama'); throw new Error('offline'); };
   const off = await filterLinkedinPosts({ posts: [post], settings: linkedinDefaults, runModel });
   assert.equal(calls, 0);
-  assert.equal(off.posts[0].classification.status, 'review');
+  assert.equal(off.posts[0].classification.status, 'accepted');
+  assert.equal(off.posts[0].classification.location, 'keyword_match');
+  assert.equal(off.posts[0].classification.provider, null);
   const failed = await filterLinkedinPosts({ posts: [post], settings, runModel });
   assert.equal(calls, 1);
   assert.equal(failed.posts.length, 1);
@@ -72,6 +74,33 @@ test('AI off and provider failures preserve posts for review without a fallback 
   assert.match(failed.warnings[0], /No other provider/);
   assert.equal(validateLinkedinSettings({ ...settings, postAiModel: '' }), null);
   assert.equal(validateLinkedinSettings({ ...settings, postLocationScope: 'cities', postCities: [] }), null);
+});
+
+test('local location matching is case insensitive, bounded by words, cached and rechecks when keywords change', async () => {
+  const posts = ['HIRING in DUBLIN, apply today.', 'A corkboard for ideas', 'A Dubliner abroad', 'CORK office is hiring.',
+    'Hiring in London.', 'Role in New York.'].map((content, index) => ({ id: `keyword-${index}`, content }));
+  const runModel = () => { throw new Error('Local matching must not call AI'); };
+  const result = await filterLinkedinPosts({ posts, settings: linkedinDefaults, runModel });
+  assert.deepEqual(result.posts.map(post => post.classification.status), ['accepted', 'rejected', 'rejected', 'accepted', 'rejected', 'rejected']);
+  assert.equal(result.posts[0].classification.locationEvidence, 'DUBLIN');
+  assert.equal(result.posts[0].classification.provider, null);
+  assert.equal(result.posts[0].classification.intent, 'unclear');
+  assert.equal(matchLocationKeyword('Office in NEW YORK.', ['New York']), 'NEW YORK');
+  assert.equal(matchLocationKeyword('Office in Corké.', ['Cork']), null);
+  assert.equal(matchLocationKeyword('c++ office', ['c++']), 'c++');
+  const updated = await filterLinkedinPosts({ posts: result.posts, settings: { ...linkedinDefaults, postLocationKeywords: ['London'] }, runModel });
+  assert.equal(updated.posts[0].classification.status, 'rejected');
+  assert.equal(updated.posts[4].classification.status, 'accepted');
+  assert.equal(validateLinkedinSettings({ ...linkedinDefaults, postLocationKeywords: [] }), null);
+});
+
+test('location mismatches are removed before the optional paid AI batch', async () => {
+  let count = 0;
+  const result = await filterLinkedinPosts({ posts: [post, { id: 'away', content: 'Hiring in London' }], settings,
+    runModel: async ({ prompt }) => { count++; assert.doesNotMatch(prompt, /Hiring in London/); return JSON.stringify({ results: [response] }); } });
+  assert.equal(count, 1);
+  assert.equal(result.posts[1].classification.status, 'rejected');
+  assert.equal(result.posts[1].classification.provider, null);
 });
 
 test('bounded storage and one bounded batch preserve rejected and deferred posts', async () => {

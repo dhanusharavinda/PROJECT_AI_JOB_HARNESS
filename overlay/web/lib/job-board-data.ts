@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { careerOpsRoot, readApplications, readInbox, requestReportReader, pdfReadyForReport, pdfPathStatusForReport } from '@/lib/career-ops';
+import { careerOpsRoot, readApplications, readInbox, requestReportReader, pdfReadyForReport, pdfPathStatusForReport, isRegularContainedFile } from '@/lib/career-ops';
 import * as archivePatterns from '@/lib/native-jd-archive.mjs';
 import { resolveTailoredCover } from '@/lib/apply/cover';
 import { reportNumberFor } from '@/lib/apply-checklist.mjs';
@@ -10,7 +10,7 @@ import { canonicalizeStatus } from '@/lib/core/states';
 import { archivedJd, cleanCopy, explicitSeniority, extractSkills, shortVerdict, stageFor } from '@/lib/job-evidence.mjs';
 
 export type BoardJob = {
-  id: string; row: string | null; report: string | null; company: string; role: string; url: string;
+  id: string; postingKey: string; row: string | null; report: string | null; company: string; role: string; url: string;
   location: string; status: string; stage: string; score: number | null; postedAt: string | null;
   seniority: string; skills: {name: string; quote: string}[]; evidenceSource: string;
   fit: string; sharedSkills: string[]; cvReady: boolean; coverReady: boolean; coverHref: string | null; detailHref: string | null;
@@ -49,9 +49,15 @@ export async function readJobBoard() {
     const skills = extractSkills(jd);
     const parsedScore = parseFloat(app.score);
     const indexedCover = report ? (await pdfPathStatusForReport(String(report), 'cover')).status === 'found' : false;
-    const coverHref = indexedCover ? `/api/cv-pdf?n=${report}&kind=cover`
-      : await resolveTailoredCover(app.company, app.n) ? `/api/cover-pdf?application=${encodeURIComponent(app.n)}` : null;
-    jobs.push({ id: `tracker:${app.n}`, row: app.n, report: report ? String(report) : null,
+    const draftPath = report ? join(root, '.harness', `cover-draft-${Number(report)}.json`) : '';
+    let draftReady = false;
+    if (draftPath && isRegularContainedFile(draftPath, join(root, '.harness'))) {
+      try { const draft = JSON.parse(readOptional(draftPath)); draftReady = draft.version === 1 && draft.reportNumber === Number(report) && Boolean(draft.text?.trim()); } catch { /* A broken file is not a ready letter. */ }
+    }
+    const coverHref = draftReady ? `/api/cover-draft?n=${encodeURIComponent(app.n)}&format=text`
+      : indexedCover ? `/api/cv-pdf?n=${report}&kind=cover`
+        : await resolveTailoredCover(app.company, app.n) ? `/api/cover-pdf?application=${encodeURIComponent(app.n)}` : null;
+    jobs.push({ id: `tracker:${app.n}`, postingKey: url ? canonicalJobKey(url) : `tracker:${app.n}`, row: app.n, report: report ? String(report) : null,
       company: cleanCopy(app.company), role: cleanCopy(app.role), url, location: cleanCopy(app.location || capture?.location),
       status: canonicalizeStatus(app.status) ?? cleanCopy(app.status), stage: stageFor(canonicalizeStatus(app.status) ?? app.status),
       score: Number.isFinite(parsedScore) ? parsedScore : null,
@@ -69,7 +75,7 @@ export async function readJobBoard() {
     const capture = captured.get(key);
     const jd = String(capture?.jd ?? '');
     const skills = extractSkills(jd);
-    jobs.push({id: `inbox:${key}`, row: null, report: null, company: cleanCopy(job.company), role: cleanCopy(job.role),
+    jobs.push({id: `inbox:${key}`, postingKey: key, row: null, report: null, company: cleanCopy(job.company), role: cleanCopy(job.role),
       url: job.url, location: cleanCopy(job.location), status: 'Inbox', stage: 'Inbox', score: null,
       postedAt: typeof capture?.postedAt === 'string' ? capture.postedAt : job.postedAt ?? null,
       seniority: explicitSeniority(job.role), skills, evidenceSource: jd ? 'Captured job description' : 'No job description captured',

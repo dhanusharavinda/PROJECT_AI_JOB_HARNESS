@@ -12,6 +12,9 @@ import { useJobs } from '@/components/jobs/job-store';
 import { CANONICAL_STATES } from '@/lib/format';
 import { SourceHealth } from '@/components/source-health';
 import type { BoardJob } from '@/lib/job-board-data';
+import { stageFor } from '@/lib/job-evidence.mjs';
+import { SkillDemand } from '@/components/skill-demand';
+import { JobPipelineRunner } from '@/components/job-pipeline-runner';
 
 const stages = ['Inbox', 'Evaluated', 'Applied', 'Responded', 'Interview', 'Offer', 'Hired', 'Closed', 'Other'];
 const levels = ['Intern', 'Entry', 'Mid', 'Senior', 'Lead / Staff', 'Director / Executive', 'Not stated'];
@@ -32,23 +35,27 @@ export function JobKanban() {
   const [location, setLocation] = useState('');
   const [sort, setSort] = useState('fit');
   const [seniority, setSeniority] = useState<string[]>([]);
-  const [skill, setSkill] = useState('');
   const [minimum, setMinimum] = useState(params.get('min') ?? '');
   const [stage, setStage] = useState('All');
   const [showSkills, setShowSkills] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
-  const [statusAsk, setStatusAsk] = useState<{job: BoardJob; status: string} | null>(null);
+  const [lastMove, setLastMove] = useState<{job: BoardJob; status: string} | null>(null);
+  const moving = useRef(false);
+  const revision = useRef(0);
   const [dragged, setDragged] = useState<string | null>(null);
   const details = useRef<HTMLElement>(null);
   useEffect(() => { if (selected) details.current?.scrollIntoView({block:'start',behavior:'instant'}); }, [selected]);
 
   const load = useCallback(async () => {
+    if (moving.current) return;
+    const requestedRevision = revision.current;
     setBusy(true);
     try {
       const response = await fetch('/api/job-board', {cache:'no-store'});
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
+      if (requestedRevision !== revision.current || moving.current) return;
       setJobs(result.jobs); setWarnings(result.warnings); setUpdated(result.updatedAt); setLoaded(true); setError('');
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not load Pipeline.'); }
     finally { setBusy(false); }
@@ -66,7 +73,6 @@ export function JobKanban() {
     (!q || `${job.company} ${job.role}`.toLowerCase().includes(q.toLowerCase()))
     && (!location || job.location.toLowerCase().includes(location.toLowerCase()))
     && (!seniority.length || seniority.includes(job.seniority))
-    && (!skill || job.skills.some(item => item.name === skill))
     && (!minimum || job.score !== null && job.score >= Number(minimum))
     && (stage === 'All' || job.stage === stage)).sort((a,b) => {
       if (sort === 'fit') return (b.score ?? -1) - (a.score ?? -1);
@@ -75,28 +81,28 @@ export function JobKanban() {
       const left = date(a.postedAt), right = date(b.postedAt);
       if (left === null || right === null) return left === right ? 0 : left === null ? 1 : -1;
       return sort === 'oldest' ? left-right : right-left;
-    }), [jobs, q, location, seniority, skill, minimum, stage, sort]);
-  const skills = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const job of jobs) for (const item of job.skills) counts.set(item.name, (counts.get(item.name) ?? 0)+1);
-    return [...counts].sort((a,b) => b[1]-a[1]);
-  }, [jobs]);
+    }), [jobs, q, location, seniority, minimum, stage, sort]);
   const current = jobs.find(job => job.id === selected);
   const activeColumns = stages.filter(item => stage === 'All' ? !['Hired','Closed','Other'].includes(item) || filtered.some(job => job.stage === item) : item === stage);
 
-  async function changeStatus(job: BoardJob, status: string) {
-    if (!job.row) return;
+  async function changeStatus(job: BoardJob, status: string, undo = false) {
+    if (!job.row || moving.current || status === job.status) return;
+    moving.current = true; revision.current++;
     setSaving(job.id); setError('');
+    setJobs(current => current.map(item => item.id === job.id ? { ...item, status, stage: stageFor(status) } : item));
     try {
       const response = await fetch('/api/status', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({n:job.row,status})});
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Could not save this move.');
-      setStatusAsk(null); await load();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not save this move.'); }
-    finally { setSaving(null); }
+      setLastMove(undo ? null : { job, status });
+      setUpdated(new Date().toISOString());
+    } catch (failure) {
+      setJobs(current => current.map(item => item.id === job.id ? job : item));
+      setError(`${failure instanceof Error ? failure.message : 'Could not save this move.'} The card was restored to ${job.stage}.`);
+    } finally { moving.current = false; revision.current++; setSaving(null); }
   }
   function requestMove(job: BoardJob, status: string) {
-    if (status !== job.status) setStatusAsk({job,status});
+    void changeStatus(job, status);
   }
   function drop(stage: string) {
     const job = jobs.find(item => item.id === dragged);
@@ -114,6 +120,7 @@ export function JobKanban() {
       </div>
     </header>
     <SourceHealth />
+    <JobPipelineRunner />
     <div className="flex flex-wrap items-end gap-3">
       <label className="min-w-48 flex-1 text-xs text-muted">Company or role<span className="relative mt-1 block"><Search className="pointer-events-none absolute left-3 top-3 size-4" /><input className={`${field} w-full pl-9`} value={q} onChange={e=>setQ(e.target.value)} placeholder="Find a job" /></span></label>
       <label className="text-xs text-muted">Location<input className={`${field} mt-1 block`} value={location} onChange={e=>setLocation(e.target.value)} placeholder="e.g. Galway" /></label>
@@ -123,14 +130,11 @@ export function JobKanban() {
       <Button variant="outline" aria-expanded={showSkills} onClick={()=>setShowSkills(!showSkills)}><Wrench className="size-4" />Skills and tools</Button>
     </div>
     <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2"><legend className="mb-2 text-xs text-muted">Experience level, choose several. Derived from the title; unknown stays explicit.</legend>{levels.map(level=><label key={level} className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={seniority.includes(level)} onChange={e=>setSeniority(current=>e.target.checked?[...current,level]:current.filter(value=>value!==level))} />{level}</label>)}</fieldset>
-    {showSkills && <section className="border-y border-border py-5" aria-label="Skills in captured job descriptions">
-      <h2 className="font-display text-xl">Skills employers mention</h2><p className="mt-1 text-xs text-muted">Counts come from captured job descriptions. Click a skill to filter jobs, then open a card for the exact excerpt. Uncaptured descriptions are excluded.</p>
-      <div className="mt-4 flex flex-wrap gap-2">{skills.map(([name,count])=><button key={name} aria-pressed={skill===name} className={`rounded-md border px-3 py-2 text-sm ${skill===name?'border-brand bg-brand-soft text-brand-text':'border-border hover:border-brand/50'}`} onClick={()=>setSkill(skill===name?'':name)}>{name} <span className="ml-2 text-muted tabular-nums">{count}</span></button>)}{!skills.length&&<p className="text-sm text-muted">No skills extracted yet. Evaluate a posting to capture its job description.</p>}</div>
-    </section>}
-    {skill && <button className={linkStyle} onClick={()=>setSkill('')}>Clear skill filter: {skill}</button>}
+    {showSkills && <SkillDemand jobs={jobs} onOpen={setSelected} />}
     {error && <p role="alert" className="text-sm text-red-700 dark:text-rose-300">{error}</p>}
     {warnings.map(warning=><p key={warning} className="text-sm text-muted">{warning}</p>)}
-    {statusAsk && <section role="group" aria-label="Confirm application status" className="flex flex-wrap items-center gap-3 rounded-md border border-brand/40 bg-brand-soft p-4"><p className="flex-1 text-sm">Move {statusAsk.job.company}, {statusAsk.job.role} to <strong>{statusAsk.status}</strong>? This records your progress; it does not submit an application.</p><Button disabled={Boolean(saving)} onClick={()=>void changeStatus(statusAsk.job,statusAsk.status)}>{saving?'Saving…':'Confirm move'}</Button><Button variant="outline" disabled={Boolean(saving)} onClick={()=>setStatusAsk(null)}>Cancel</Button></section>}
+    {saving && <p role="status" className="text-sm text-muted">Saving move…</p>}
+    {lastMove && !saving && <div className="flex items-center gap-3 text-sm"><p role="status">Moved {lastMove.job.company} to {lastMove.status}.</p><button className={linkStyle} onClick={() => { const job = jobs.find(item => item.id === lastMove.job.id); if (job) void changeStatus(job, lastMove.job.status, true); }}>Undo</button></div>}
     {current && <section ref={details} aria-label={`${current.company} job details`} className="scroll-mt-6 space-y-5 rounded-lg border border-brand/40 bg-surface p-5">
       <div className="flex items-start justify-between gap-3"><div><p className="text-sm text-muted">{current.company}</p><h2 className="mt-1 font-display text-2xl">{current.role}</h2></div><Button variant="ghost" aria-label="Close job details" onClick={()=>setSelected(null)}><X className="size-4" /></Button></div>
       <div className="flex flex-wrap gap-4 text-xs text-muted"><span>{current.location||'Location not captured'}</span><span>{current.seniority}</span><span>{current.score!==null?`${current.score}/5 fit`:'Not scored yet'}</span><span>{current.postedAt?`Posted ${current.postedAt.slice(0,10)}`:'Posting date unavailable'}</span></div>
@@ -151,11 +155,12 @@ export function JobKanban() {
       const cards=filtered.filter(job=>job.stage===column);
       return <section key={column} className="flex min-h-0 w-72 shrink-0 flex-col" aria-label={`${column}, ${cards.length} jobs`} onDragOver={e=>e.preventDefault()} onDrop={()=>drop(column)}>
         <div className="mb-3 flex items-center justify-between border-b border-border pb-3"><h2 className="font-medium">{column}</h2><span className="text-xs tabular-nums text-muted">{cards.length}</span></div>
-        <div className="min-h-0 space-y-3 overflow-y-auto pr-1">{cards.map(job=><button key={job.id} type="button" draggable={Boolean(job.row)} onDragStart={()=>setDragged(job.id)} onDragEnd={()=>setDragged(null)} onClick={()=>setSelected(job.id)} aria-pressed={selected===job.id} className={`w-full rounded-lg border bg-surface p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 ${selected===job.id?'border-brand':'border-border hover:border-brand/50'}`}>
+        <div className="min-h-0 space-y-3 overflow-y-auto pr-1">{cards.map(job=><button key={job.id} type="button" draggable={Boolean(job.row) && !saving} onDragStart={event=>{setDragged(job.id); event.dataTransfer.setData('text/plain', job.id); event.dataTransfer.effectAllowed='move';}} onDragEnd={()=>setDragged(null)} onClick={()=>setSelected(job.id)} aria-pressed={selected===job.id} className={`w-full rounded-lg border bg-surface p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 ${selected===job.id?'border-brand':'border-border hover:border-brand/50'}`}>
           <span className="block text-xs text-muted">{job.company}</span><strong className="mt-2 block text-sm leading-snug">{job.role}</strong>
           <span className="mt-2 block text-xs text-muted">{job.location||'Location not captured'}</span>
           <span className="mt-4 flex items-center justify-between gap-2 text-xs"><span className={job.score!==null?'font-semibold text-brand-text':'text-muted'}>{job.score!==null?`${job.score}/5`:'Unscored'}</span><span className="text-muted">{job.seniority}</span></span>
           <span className="mt-2 block text-xs text-muted">{job.postedAt?`Posted ${job.postedAt.slice(0,10)}`:'Posting date unavailable'}</span>
+          {!job.row && <span className="mt-2 block text-xs text-muted">Evaluate to enable stage moves</span>}
           {(job.cvReady||job.coverReady)&&<span className="mt-3 block text-xs text-brand-text">{[job.cvReady&&'CV ready',job.coverReady&&'Cover ready'].filter(Boolean).join(' · ')}</span>}
         </button>)}{!cards.length&&<p className="py-6 text-xs text-muted">No jobs in this stage.</p>}</div>
       </section>;

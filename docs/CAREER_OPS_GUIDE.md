@@ -1,5 +1,7 @@
 # Career Ops user guide
 
+For the combined job search, keyword post filtering, skills demand view, short cover letters and local filling extension, see [Discovery and application controls](DISCOVERY_AND_APPLY.md).
+
 ## Start here in two minutes
 
 1. **Open [Career Ops](http://127.0.0.1:3011/).** If it is offline, run `npm.cmd run ui` in PowerShell from this project folder, then reopen the link.
@@ -11,7 +13,7 @@
 
 ## Choose the CV tailoring provider
 
-Open [Config](http://127.0.0.1:3011/config), choose **Codex**, **Ollama** or **DeepSeek** under **CV tailoring provider**, then select **Save CV provider**. This choice applies to manual and newly generated background CVs. Manual generation works from an existing report at any score. Background generation still needs the Ireland and fit checks below. The separate CLI setting controls other Career Ops AI actions, such as dashboard evaluation and cover letters.
+Open [Config](http://127.0.0.1:3011/config), choose **Codex**, **Ollama** or **DeepSeek** under **CV tailoring provider**, then select **Save CV provider**. This choice applies to manual and newly generated background CVs. Manual generation works from an existing report at any score. Background generation still needs the Ireland and fit checks below. The short cover-letter action uses this same provider choice. The separate CLI setting controls other Career Ops AI actions, such as dashboard evaluation.
 
 - **Codex** uses the signed-in CLI on this PC. It is already connected here.
 - **Ollama** uses the local Ollama service and the exact name of an installed local model. Start Ollama first and check names with `ollama list`.

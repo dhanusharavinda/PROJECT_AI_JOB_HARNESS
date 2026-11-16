@@ -19,6 +19,14 @@ const pipelinePagePath = 'app/pipeline/page.tsx';
 const assistantRoutePath = 'app/api/assistant/route.ts';
 const spawnCliPath = 'lib/spawn-cli.mjs';
 const cvPdfRoutePath = 'app/api/cv-pdf/route.ts';
+const coverButtonPath = 'components/cover-draft-button.tsx';
+
+function installShortCoverButton(source) {
+  if (source.includes('HarnessCoverDraftButton as CoverDraftButton')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const result = replaceAnchor(source, 'export function CoverDraftButton(', 'function NativeCoverDraftButton(', coverButtonPath);
+  return result + newline + 'export { HarnessCoverDraftButton as CoverDraftButton } from "@/components/harness-cover-draft-button";' + newline;
+}
 
 function installDocumentDownloadName(source) {
   if (source.includes('harnessDocumentName(selectors, located.file)')) return source;
@@ -202,11 +210,27 @@ function installModelPanel(source) {
 }
 
 function installSearchEntry(source) {
-  return replaceAnchor(source,
+  let result = replaceAnchor(source,
     '<Link href="/explore" className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]">',
     '<Link href="/explore?profile=1" className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]">',
     todayPath,
   ).replace('Find new roles <ArrowRight', 'Find jobs for my CV <ArrowRight');
+  if (!result.includes('<JobPipelineRunner />')) {
+    const newline = source.includes('\r\n') ? '\r\n' : '\n';
+    result = replaceAnchor(result, 'import { LinkedInPaste } from "@/components/linkedin-paste";',
+      'import { LinkedInPaste } from "@/components/linkedin-paste";' + newline + 'import { JobPipelineRunner } from "@/components/job-pipeline-runner";', todayPath);
+    result = replaceAnchor(result, '    <div className="mx-auto max-w-5xl px-6 py-10 max-sm:pb-24">',
+      '    <div className="mx-auto max-w-5xl px-6 py-10 max-sm:pb-24">' + newline + '      <JobPipelineRunner />', todayPath);
+  }
+  return result;
+}
+
+function installExplorePipeline(source) {
+  if (source.includes('<JobPipelineRunner />')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const result = replaceAnchor(source, 'import { LinkedinPostsFeed } from "@/components/linkedin-discovery-panel";',
+    'import { LinkedinPostsFeed } from "@/components/linkedin-discovery-panel";' + newline + 'import { JobPipelineRunner } from "@/components/job-pipeline-runner";', explorePagePath);
+  return replaceAnchor(result, '    <main>', '    <main>' + newline + '      <div className="mx-auto max-w-5xl px-6 pt-8"><JobPipelineRunner /></div>', explorePagePath);
 }
 
 function installPortalsEditor(source) {
@@ -413,14 +437,15 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
   ];
   if (overlayDir === defaultOverlayDir) transforms.push([todayPath, installSearchEntry], [portalsPagePath, installPortalsEditor],
     [cvPdfRoutePath, installDocumentDownloadName],
+    [coverButtonPath, installShortCoverButton],
     [pipelinePagePath, installKanban],
     [assistantRoutePath, installAssistantRoute], [spawnCliPath, installCliStdin],
     [pdfButtonPath, installProjectPicker],
-    [explorePagePath, contents => installLinkedinExplore(replaceAnchor(replaceAnchor(contents,
+    [explorePagePath, contents => installExplorePipeline(installLinkedinExplore(replaceAnchor(replaceAnchor(contents,
       'export default function ExplorePage() {',
       'export default async function ExplorePage({ searchParams }: { searchParams: Promise<{ profile?: string }> }) {', explorePagePath),
       'seed = seedExploreFilters();',
-      'seed = seedExploreFilters((await searchParams).profile === "1");', explorePagePath))]);
+      'seed = seedExploreFilters((await searchParams).profile === "1");', explorePagePath)))]);
   const managedPaths = new Set(['lib/nav-items.ts', 'app/layout.tsx', ...transforms.map(([name]) => name)]);
   for (const name of (await filesUnder(source)).sort()) {
     if (owned.has(name) || managedPaths.has(name)) {

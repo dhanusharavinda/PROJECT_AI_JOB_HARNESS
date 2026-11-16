@@ -1,0 +1,12 @@
+{
+  "package": "pdfjs-dist",
+  "version": "6.5.438",
+  "build": "legacy (bundled compatibility polyfills)",
+  "source": "https://github.com/mozilla/pdf.js",
+  "license": "Apache-2.0",
+  "sha256": {
+    "pdf.mjs": "2792b7c390ad6d5f4245d326b70deebbc990fa4bcac691412f6df886abb9e867",
+    "pdf.worker.mjs": "8336aabf764cb08c818555a2fd2545e4fed10837146de927564875c93b3c4f83",
+    "LICENSE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+  }
+}

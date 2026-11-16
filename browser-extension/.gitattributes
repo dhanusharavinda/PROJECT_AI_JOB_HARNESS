@@ -1,0 +1,3 @@
+# Keep the upstream distribution bytes and provenance hashes intact.
+vendor/*.mjs -text -whitespace
+vendor/LICENSE -text -whitespace
