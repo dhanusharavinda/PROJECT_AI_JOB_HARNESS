@@ -314,6 +314,12 @@ export function makeCareerOps(config, execute = run) {
   }
 
   async function getPosting(job, helpers) {
+    if (job.source === 'apify-linkedin-job' && /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+$/.test(job.url)
+      && typeof job.jd === 'string' && job.jd.length >= helpers.MIN_PREFETCH_JD_CHARS
+      && job.jd.length <= 30_000 && JD_SIGNAL.test(job.jd)
+      && Number.isFinite(Date.parse(job.capturedAt)) && Date.now() - Date.parse(job.capturedAt) < 24 * 60 * minutes) {
+      return { jd: job.jd };
+    }
     const first = await script('fetch-jd.mjs', [job.url], { timeout: 35_000 });
     if (first.code === 3) return { status: 'skip', reason: 'The employer’s posting is closed.' };
     if (first.code !== 0 && first.code !== 1) throw new Error('Career Ops could not fetch the job description.');
@@ -351,6 +357,7 @@ export function makeCareerOps(config, execute = run) {
   async function resolveEmployer(job, helpers) {
     const original = postingUrl(job.url);
     if (!original) return { status: 'review', reason: 'The posting URL is invalid.' };
+    if (job.source === 'apify-linkedin-job' && job.jd) return { job };
     if (!helpers.isAggregatorUrl(job.url)) return { job };
     if (!helpers.linkedInJobId(original)) {
       return { status: 'review', reason: 'Provide a direct employer link for this job-board posting.' };

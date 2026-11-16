@@ -8,12 +8,13 @@ import { runTick } from '../src/worker.mjs';
 import { installDashboardOverlay } from '../src/install-dashboard-overlay.mjs';
 import { providerSettings } from '../src/model-provider.mjs';
 import { readJobSettings } from '../src/job-settings.mjs';
+import { scanLinkedinSources } from '../src/linkedin-discovery.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
 async function main() {
   if (command === 'help') {
-    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | gmail-once | eventbrite-once | test-telegram');
+    console.log('Usage: node scripts/run.mjs doctor | ui [--build] | status | enqueue <URL> | tick [--scan-only] | cloud-tick | linkedin-once | linkedin-due | gmail-once | eventbrite-once | test-telegram');
     return;
   }
 
@@ -80,6 +81,12 @@ async function main() {
 
   const state = openState(config.stateDir);
   try {
+    if (command === 'linkedin-once' || command === 'linkedin-due') {
+      if (!state.acquire('tick')) throw new Error('The worker is already running. Retry after this tick.');
+      try { console.log(JSON.stringify(await scanLinkedinSources({ config, state, force: command === 'linkedin-once' }))); }
+      finally { state.release('tick'); }
+      return;
+    }
     if (command === 'gmail-once' || command === 'eventbrite-once') {
       const eventbrite = command === 'eventbrite-once';
       if (!(eventbrite ? config.gmail.eventbriteEnabled : config.gmail.enabled)) {
@@ -107,6 +114,9 @@ async function main() {
         lastBroadAttempt: timestamp('last_broad_attempt'),
         lastGmailAttempt: timestamp('last_gmail_attempt'),
         lastEventbriteAttempt: timestamp('last_eventbrite_attempt'),
+        lastLinkedinJobsAttempt: timestamp('last_linkedin_jobs_attempt'),
+        lastLinkedinPostsAttempt: timestamp('last_linkedin_posts_attempt'),
+        apifyBudget: state.apifyBudget(),
         counts: state.count(),
         lastSummary: JSON.parse(state.get('last_summary') ?? 'null'),
         recent: state.recent()

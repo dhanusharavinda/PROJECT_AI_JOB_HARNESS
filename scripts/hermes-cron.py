@@ -14,6 +14,7 @@ from pathlib import Path
 JOB_NAME = 'career-ops-ireland'
 LAUNCHER = 'career-ops-ireland.sh'
 SCHEDULE = '*/5 * * * *'
+RUN_COMMAND = 'tick'
 
 
 def run(hermes, *args):
@@ -60,7 +61,7 @@ def install(hermes, home, root, request, job, launcher):
         stream.write(marker)
         stream.write('set -eu\n')
         stream.write(f'cd {shlex.quote(str(root))}\n')
-        stream.write(f'exec {shlex.quote(node)} scripts/run.mjs tick\n')
+        stream.write(f'exec {shlex.quote(node)} scripts/run.mjs {RUN_COMMAND}\n')
     try:
         temp.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
         os.replace(temp, launcher)
@@ -75,7 +76,15 @@ def install(hermes, home, root, request, job, launcher):
 
 
 def main():
+    global JOB_NAME, LAUNCHER, SCHEDULE, RUN_COMMAND
     request = json.load(sys.stdin)
+    if request.get('kind') == 'linkedin':
+        JOB_NAME = 'career-ops-ireland-linkedin'
+        LAUNCHER = 'career-ops-ireland-linkedin.sh'
+        SCHEDULE = '*/30 * * * *'
+        RUN_COMMAND = 'linkedin-due'
+    elif request.get('kind') not in (None, 'jobs'):
+        raise ValueError('Unknown Career Ops schedule kind.')
     action = request['action']
     hermes = request['hermes']
     root = Path.cwd().resolve()

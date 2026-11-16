@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -56,10 +57,59 @@ export function openState(dir) {
   const knownJob = (identity, url) => selectJob.get(identity) ?? selectJob.get(canonicalJobUrl(url));
   return {
     close: () => db.close(),
+    identity: jobIdentity,
     add(job, status = 'queued', now = Date.now()) {
       const id = jobIdentity(job.url);
       if (!id || knownJob(id, job.url) || identityOwner.get(id)) return 0;
       return id ? add.run(id, JSON.stringify(job), status, now).changes : 0;
+    },
+    attachJob(job) {
+      const id = jobIdentity(job.url);
+      const existing = id && knownJob(id, job.url);
+      if (!existing) return;
+      const current = JSON.parse(db.prepare('SELECT payload FROM jobs WHERE id=?').get(existing.id).payload);
+      db.prepare('UPDATE jobs SET payload=? WHERE id=?').run(JSON.stringify({ ...current, ...job }), existing.id);
+    },
+    reserveApify(monthlyCapUsd, perRunCapUsd) {
+      const month = new Date().toISOString().slice(0, 7);
+      const key = `apify_budget:${month}`;
+      const ledger = JSON.parse(this.get(key) ?? '{"spent":0,"reservations":{}}');
+      const reserved = Object.values(ledger.reservations).reduce((sum, amount) => sum + amount, 0);
+      if (ledger.spent + reserved + perRunCapUsd > monthlyCapUsd + 0.000001) return null;
+      const reservation = randomUUID();
+      ledger.reservations[reservation] = perRunCapUsd;
+      this.set(key, JSON.stringify(ledger));
+      return { key, reservation, perRunCapUsd };
+    },
+    settleApify({ key, reservation, perRunCapUsd }, actualUsd) {
+      const ledger = JSON.parse(this.get(key) ?? '{"spent":0,"reservations":{}}');
+      if (!(reservation in ledger.reservations)) return;
+      delete ledger.reservations[reservation];
+      ledger.spent += Number.isFinite(actualUsd) && actualUsd >= 0 ? Math.min(perRunCapUsd, actualUsd) : perRunCapUsd;
+      this.set(key, JSON.stringify(ledger));
+    },
+    apifyBudget() {
+      const month = new Date().toISOString().slice(0, 7);
+      const ledger = JSON.parse(this.get(`apify_budget:${month}`) ?? '{"spent":0,"reservations":{}}');
+      return { month, spentUsd: ledger.spent, reservedUsd: Object.values(ledger.reservations).reduce((sum, amount) => sum + amount, 0) };
+    },
+    topProfileCandidate(percent, minScore, maxPerDay, now = Date.now()) {
+      const day = new Date(now).toISOString().slice(0, 10);
+      const todayCount = Number(this.get(`profile_count:${day}`) ?? 0);
+      if (todayCount >= maxPerDay) return null;
+      const rows = db.prepare(`SELECT id,payload,score,first_seen FROM jobs
+        WHERE status IN ('matched','delivery','sent') AND score >= ? AND first_seen >= ?
+        ORDER BY score DESC, first_seen ASC`).all(minScore, now - 30 * 86_400_000);
+      const quota = Math.ceil(rows.length * percent / 100);
+      const enriched = rows.filter(row => this.get(`profile_enriched:${row.id}`)).length;
+      if (enriched >= quota) return null;
+      return rows.slice(0, quota).find(row => JSON.parse(row.payload).posterProfileUrl
+        && !this.get(`profile_enriched:${row.id}`)) ?? null;
+    },
+    markProfileEnriched(id, now = Date.now()) {
+      this.set(`profile_enriched:${id}`, now);
+      const day = new Date(now).toISOString().slice(0, 10);
+      this.set(`profile_count:${day}`, Number(this.get(`profile_count:${day}`) ?? 0) + 1);
     },
     enqueue(job) {
       const key = jobIdentity(job.url);

@@ -26,6 +26,8 @@ The selected provider must complete the request. If it fails, the worker reports
 | Priority employer boards | Cloud worker, configurable | Configure the peak and off-peak intervals and optional weekday restriction under **Config → Job automation**. The former local Hermes job watcher is paused on this installation. |
 | Wider employer sweep | Every six hours when the worker runs | A time-limited Ireland-filtered sweep extends coverage and can save progress for another run. |
 | LinkedIn job alert emails | Dots or the cloud worker, after Gmail authorization | Dots can use a Gmail trigger where available. The cloud worker checks the selected sender and needs a verifiable employer posting before it can tailor. LinkedIn controls when it sends alerts. |
+| Apify LinkedIn jobs and hiring posts | Every 30 minutes by default, when the harness worker runs | The jobs actor saves Irish postings in Pipeline. The post actor saves hiring announcements below the Events calendar. Both are disabled until you save an Apify token and enable them in Events. |
+| Top-match contact lookup | After an eligible job receives a fit score, when enabled | The profile actor attempts an email search for a visible job poster in the rolling top 10% of scored matches. It never sends an email. |
 | Eventbrite organiser emails | Optional cloud Gmail intake | The worker can save public event details from relevant announcements for the events digest after Gmail is authorized. |
 | Events and hackathons | Daily at 08:30 Dublin time | The same Hermes schedule checks GradIreland, received Eventbrite alerts and publicly verifiable organiser listings, with a dedicated Galway search and a Hackathons section for new or changed hackathon results. |
 
@@ -55,6 +57,19 @@ Select **Events** in the sidebar or open the [calendar directly](http://127.0.0.
 
 Hermes checks GradIreland's public listings and Eventbrite organiser announcements every day at **08:30 Dublin time** when the host is online. Eventbrite coverage comes from your received announcements, saved links and indexed leads verified with organisers. Galway has its own search across local organisers and institutions. For the precise checks, the optional Gmail intake, and ways to add organisers, see the [LinkedIn and events guide](EVENTS_AND_LINKEDIN.md).
 
+## Set up Apify LinkedIn discovery
+
+1. Open [Events](http://127.0.0.1:3011/events), scroll below the calendar to **LinkedIn hiring posts**, and expand **LinkedIn search controls**.
+2. In Apify Console, open **Settings → Integrations → API tokens**, copy your token, paste it into **Apify API token**, and select **Save controls**. The token is stored in the private `.harness/apify-token` file under the Career Ops data folder. It does not enter Git or browser storage. You can also set `APIFY_TOKEN` in the dashboard and worker environment instead.
+3. Enable **Job listings into Pipeline**. Adjust search terms, location, date window, result limit, and interval. Optional LinkedIn Jobs search URLs override the terms and location. The first successful job scan is a quiet baseline; newly seen roles on later scans enter the fit and document pipeline.
+4. Enable **Recruiter and hiring posts**. Enter LinkedIn post queries, optional author companies or profile URLs, required hiring phrases, exclusions, age window, result limit, and interval. Matching posts appear below the calendar with New markers. The first visit treats existing posts as read in that browser.
+5. Optionally enable **Top matches, profile and email lookup**. The default is the top 10% of scored matches, a minimum 4.5/5 fit, and at most three lookups each day. A job must expose a poster profile URL. The email search can return no address. Check a matching report in Pipeline for the contact link. No outreach is sent for you.
+6. Set **Maximum per Apify run** and **Monthly harness cap**, then **Save controls**. The defaults are USD 0.10 per run and USD 5 per month. Select **Scan now** for a manual jobs and posts check. A manual scan can spend Apify credits and does not score jobs immediately; the next worker tick evaluates newly queued jobs.
+
+The installed Hermes LinkedIn task wakes every 30 minutes and checks whether each actor's saved interval is due. The two scans can run in parallel, with separate run reservations against the shared monthly harness cap. The Apify run request also carries the per-run charge ceiling. The harness cap only counts runs started through this installation; set account billing limits in Apify too. This task collects jobs and posts but does not evaluate queued jobs. The separate five-minute Career Ops worker is currently paused. Use **Pipeline → Score shortlist** for manual evaluation, or start the worker with `./scripts/hermes.ps1 start` after checking its configuration if you want automatic fit scoring and document delivery while this PC is online. On the current PC, nothing runs while it is shut down. For 24/7 checks and scoring, move the worker, private Career Ops data, model access and Telegram delivery to an always-on host, then schedule `node scripts/run.mjs cloud-tick` there. The daily Hermes events task also requires an online host.
+
+LinkedIn jobs are deduplicated before entering Pipeline. Fit scoring uses the captured full job description; qualifying matches follow the existing CV, cover letter, Telegram and application flow. Hiring posts stay in the separate feed because a post may lack a verifiable job description or application URL. Open the post to review it. Profile and email lookup is only attempted after scoring a qualifying job and only when its actor is enabled. Apify charges may apply to all three actors, including searches that return no useful result. [Jobs actor](https://apify.com/curious_coder/linkedin-jobs-scraper) · [Post actor](https://apify.com/harvestapi/linkedin-post-search) · [Profile actor](https://apify.com/harvestapi/linkedin-profile-scraper)
+
 ## Dashboard features
 
 | Screen | What to use it for |
@@ -62,7 +77,7 @@ Hermes checks GradIreland's public listings and Eventbrite organiser announcemen
 | **Today** | The action queue and quick URL evaluation form. |
 | **Explore** | Find jobs using the public ATS data or configured AI discovery. Start with the Ireland defaults, review coverage, and use **Search deeper** on capped results. |
 | **Scheduled scans** | Save or run native Career Ops scans. Recurring native schedules need the upstream OS scheduler worker. The installed five-minute job and daily events job are managed by Hermes. |
-| **Events** | Browse Hermes event history and upcoming dates, narrow by location and source, read details, and download an ICS file. |
+| **Events** | Browse Hermes event history, download an ICS file, review LinkedIn hiring posts, and control the three Apify actors. |
 | **Pipeline** | Triage new URLs, score a shortlist, track applications, review reports, and compare assessed offers. Open an evaluated row to work on its CV, letter or application. |
 | **Follow-ups** | See due and upcoming follow-ups, choose application-specific cadence, prepare drafts and log your own contact activity. The nav item is tied to the profile setting. |
 | **Portals** | See the employer boards and scan health. Verify board connections or resolve broken links. The automated priority scan reads the harness [Ireland watchlist](../config/ireland-watchlist.yml). |
@@ -114,8 +129,11 @@ Run these from the harness folder:
 | `./scripts/hermes.ps1 status` | Shows the five-minute job schedule and most recent run result. |
 | `./scripts/events.ps1 status` | Shows the event schedule, latest run and delivery status. |
 | `./scripts/events.ps1 run` | Starts an extra event check when the schedule is active. It can send a Telegram update when there is news. |
+| `./scripts/linkedin.ps1 status` | Shows the separate 30-minute LinkedIn jobs and hiring posts schedule. |
+| `./scripts/linkedin.ps1 stop` | Pauses its recurring Apify checks without removing saved settings or posts. |
 | `node scripts/run.mjs tick --scan-only` | Checks current job sources without evaluation or Telegram delivery. |
 | `node scripts/run.mjs enqueue "<job URL>"` | Adds a specific employer posting for evaluation on the next tick. A qualifying match can send a link and PDF. |
+| `node scripts/run.mjs linkedin-once` | Runs the enabled Apify LinkedIn job and post actors immediately, subject to saved spend limits. |
 
 ## Limitations and trade-offs
 

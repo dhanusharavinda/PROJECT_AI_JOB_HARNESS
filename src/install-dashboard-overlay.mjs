@@ -176,11 +176,16 @@ function installProjectPicker(source) {
     : replaceAnchor(source, anchor, anchor + newline + 'import { ProjectPicker } from "@/components/project-picker";', pdfButtonPath)
     .replace(/^( +)<FailureNote failure=\{state.failure\} jobQuery=\{jobQuery\} \/>$/gm,
       '$&' + newline + '$1<ProjectPicker report={n} company={company} />');
-  if (configured.includes('import { ReferralContacts }')) return configured;
-  return configured.replace('import { ProjectPicker } from "@/components/project-picker";',
-    'import { ProjectPicker } from "@/components/project-picker";' + newline + 'import { ReferralContacts } from "@/components/referral-contacts";')
-    .replace(/^( +)<ProjectPicker report=\{n\} company=\{company\} \/>$/gm,
-      '$&' + newline + '$1<ReferralContacts company={company} />');
+  const withReferrals = configured.includes('import { ReferralContacts }') ? configured
+    : configured.replace('import { ProjectPicker } from "@/components/project-picker";',
+      'import { ProjectPicker } from "@/components/project-picker";' + newline + 'import { ReferralContacts } from "@/components/referral-contacts";')
+      .replace(/^( +)<ProjectPicker report=\{n\} company=\{company\} \/>$/gm,
+        '$&' + newline + '$1<ReferralContacts company={company} />');
+  if (withReferrals.includes('import { LinkedinContact }')) return withReferrals;
+  return withReferrals.replace('import { ReferralContacts } from "@/components/referral-contacts";',
+    'import { ReferralContacts } from "@/components/referral-contacts";' + newline + 'import { LinkedinContact } from "@/components/linkedin-contact";')
+    .replace(/^( +)<ReferralContacts company=\{company\} \/>$/gm,
+      '$&' + newline + '$1<LinkedinContact report={n} />');
 }
 
 function installJobControls(source) {
@@ -269,6 +274,7 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
   const source = join(overlayDir, 'web');
   const owned = new Map([['lib/hermes-events.mjs', await readFile(join(overlayDir, 'events-data.mjs'), 'utf8')]]);
   owned.set('lib/harness-job-settings.mjs', await readFile(new URL('./job-settings.mjs', import.meta.url), 'utf8'));
+  owned.set('lib/harness-linkedin-settings.mjs', await readFile(new URL('./linkedin-settings.mjs', import.meta.url), 'utf8'));
   const transforms = [
     [explorePortalsPath, contents => {
       const installed = installExploreDefaults(contents);
