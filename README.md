@@ -4,6 +4,10 @@ Career Ops finds and tracks AI jobs, Codex scores postings and tailors CVs, and 
 
 ## Open the dashboard
 
+Double-click **Career Ops** on the Windows desktop. The PowerShell launcher starts the local dashboard in the background, waits for it to respond, and opens the Kanban board. Repeated clicks reuse the running server. Startup logs are saved in `private/launcher-logs`. Opening the dashboard also resumes evaluation of queued jobs. Job searches follow the saved schedules or your **Run pipeline** action.
+
+To install the shortcut in another checkout, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-career-ops.ps1 -InstallShortcut`. The launcher uses the port saved in `private/harness.json`.
+
 With the local server running, open [Career Ops](http://127.0.0.1:3011). Use **Explore** for discovery, **Pipeline** for pending jobs and evaluated applications, **CV** to review your master CV, and **Apply** for assisted form filling. Open **Events** for the Hermes calendar, Galway filters, and calendar export. Career Ops can draft cover letters, recruiter messages, and follow-up emails on request. You send any outreach yourself.
 
 If this is your first visit, follow [Start here in two minutes](docs/CAREER_OPS_GUIDE.md#start-here-in-two-minutes). The guide also lists the [running schedules](docs/CAREER_OPS_GUIDE.md#what-runs-automatically), dashboard features, native modes and limitations.
@@ -69,7 +73,7 @@ Use `./scripts/hermes.ps1 run` to queue an immediate run, `stop` to pause, or `u
 
 | Symptom | What to check |
 |---|---|
-| Dashboard will not open | Run `npm.cmd run ui` and confirm the port. The dashboard uses loopback only. |
+| Dashboard will not open | Double-click the Career Ops desktop shortcut. If it reports an error, check `private/launcher-logs` and the port in `private/harness.json`. The dashboard uses loopback only. |
 | Jobs are missing | Check the watchlist and `npm.cmd run status`. An unreachable board, broad timeout or dataset error is recorded in the scan summary. |
 | Job appears with no PDF | Check Pipeline and worker status for `baseline`, `review`, `skip`, or `failed`. A strong fit needs a readable job description and a valid PDF. Use `enqueue` to retry a reviewed or failed URL after fixing the cause. |
 | Telegram is quiet | A normal empty or baseline scan is silent. Check the five-minute job status, the private destination with `doctor`, and the optional text test. |
