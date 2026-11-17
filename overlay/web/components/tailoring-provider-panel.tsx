@@ -67,7 +67,7 @@ export function TailoringProviderPanel() {
   return (
     <section aria-labelledby="tailoring-provider-heading" className="mt-8 border-t border-border pt-6">
       <h2 id="tailoring-provider-heading" className="font-display text-xl tracking-tight text-landing">CV tailoring provider</h2>
-      <p className="mt-1 text-sm text-muted">Applies to Generate CV in Career Ops and background CV tailoring. Job evaluation continues to use its configured AI.</p>
+      <p className="mt-1 text-sm text-muted">Applies to CV tailoring, short cover letters and the connected application assistant. Job evaluation continues to use its configured AI.</p>
       {!settings && (loadFailed ? (
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-red-700 dark:text-rose-300">Could not load CV provider settings.</p>

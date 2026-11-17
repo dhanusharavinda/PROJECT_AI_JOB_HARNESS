@@ -1,6 +1,7 @@
 import { isAllowedUrl } from './core.mjs';
 import { pageTask } from './page-task.mjs';
 
+const endpoint = 'http://127.0.0.1:3011/api/application-assistant';
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 chrome.action.onClicked.addListener(async tab => {
@@ -8,19 +9,59 @@ chrome.action.onClicked.addListener(async tab => {
   await chrome.sidePanel.setOptions({ tabId: tab.id, path: `panel.html?tab=${tab.id}`, enabled: true });
   await chrome.sidePanel.open({ tabId: tab.id });
 });
+function trustedPanel(sender) {
+  if (sender.id !== chrome.runtime.id) return false;
+  try {
+    const url = new URL(sender.url);
+    const panel = new URL(chrome.runtime.getURL('panel.html'));
+    return url.protocol === panel.protocol && url.host === panel.host && url.pathname === panel.pathname;
+  } catch { return false; }
+}
+
+async function connectionStatus() {
+  const stored = await chrome.storage.local.get('applicationAssistantConnection');
+  const token = stored.applicationAssistantConnection?.token;
+  if (typeof token !== 'string' || !/^[a-zA-Z0-9_-]{32,256}$/.test(token)) throw new Error('Pair this extension in Career Ops Config, then save the pairing token here.');
+  let response;
+  try {
+    response = await fetch(endpoint, { headers: { Authorization: `Bearer ${token}`, 'X-Apply-Companion-Origin': chrome.runtime.getURL('').replace(/\/$/, '') },
+      credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  } catch { throw new Error('Career Ops is not reachable. Start the preview on this PC, then test the connection again.'); }
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Pairing was rejected. Pair this extension again in Config.');
+  return data;
+}
+
+function fieldShape(snapshot) {
+  return JSON.stringify((snapshot.fields || []).map(field => [field.id, field.signature, field.filled,
+    (field.options || []).map(option => [option.label, option.value, option.disabled, option.selected])]));
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (!sender.url?.startsWith(chrome.runtime.getURL('panel.html')) || sender.id !== chrome.runtime.id) return false;
-  if (!['scan', 'fill'].includes(message.action)) return false;
+  if (!trustedPanel(sender)) return false;
+  if (!['scan', 'fill', 'inspect', 'validate-context', 'connection-status'].includes(message.action)) return false;
   (async () => {
+    if (message.action === 'connection-status') return connectionStatus();
     if (!Number.isInteger(message.tabId)) throw new Error('Open the extension from the application tab first.');
     const tab = await chrome.tabs.get(message.tabId);
     if (!isAllowedUrl(tab.url)) throw new Error('This page is excluded. LinkedIn and all its subdomains are always blocked.');
-    if (tab.pendingUrl && !isAllowedUrl(tab.pendingUrl)) throw new Error('Navigation to an excluded website is in progress.');
-    if (message.action === 'fill' && (!message.documentId || message.request?.url !== tab.url)) throw new Error('Page changed. Scan and review it again.');
-    const target = message.action === 'fill' ? { tabId: tab.id, documentIds: [message.documentId] } : { tabId: tab.id, frameIds: [0] };
+    if (tab.pendingUrl && tab.pendingUrl !== tab.url) throw new Error('Navigation is in progress. Wait for the page, then scan it again.');
+    const expected = message.action === 'validate-context' ? message.request?.snapshot : message.request;
+    const guarded = message.action !== 'scan';
+    if (guarded && (!message.documentId || expected?.url !== tab.url)) throw new Error('Page changed. Scan and review it again.');
+    const target = guarded ? { tabId: tab.id, documentIds: [message.documentId] } : { tabId: tab.id, frameIds: [0] };
+    const request = ['scan', 'validate-context'].includes(message.action) ? { action: 'scan' } : { ...message.request, action: message.action };
     const [result] = await chrome.scripting.executeScript({ target, world: 'ISOLATED', func: pageTask,
-      args: [message.action === 'scan' ? { action: 'scan' } : { ...message.request, action: 'fill' }] });
-    if (result?.frameId !== 0) throw new Error('Embedded frames are not supported.');
+      args: [request] });
+    if (result?.frameId !== 0) throw new Error('Embedded frames need manual entry. Copy the suggested answer from the panel.');
+    if (result.result?.error) return result.result;
+    if (message.action === 'validate-context') {
+      if (expected.token !== result.result.token || expected.url !== result.result.url || fieldShape(expected) !== fieldShape(result.result)) {
+        throw new Error('The form changed during review. Scan and understand it again before filling.');
+      }
+      return { ok: true };
+    }
+    if (message.action === 'inspect') return { ...result.result, snapshot: { ...result.result.snapshot, documentId: result.documentId }, documentId: result.documentId };
     return { ...result.result, documentId: result.documentId };
   })().then(respond, error => respond({ error: error.message || 'Cannot access this tab. Click the extension icon on the application page again.' }));
   return true;

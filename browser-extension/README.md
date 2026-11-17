@@ -1,47 +1,53 @@
 # Apply Companion
 
-A local Chrome/Brave extension for reviewing and filling job application forms in your existing browser session. It does not run an AI model, call the harness server, or send your resume to a model provider. Its first version uses conservative field matching and exact remembered answers. You decide when to fill and submit.
+A Chrome/Brave side panel that understands job application questions using your reviewed profile, resume and saved answers. CareerOps supplies the AI provider you select in Config: Codex, Ollama or DeepSeek. The extension prepares drafts in your existing browser session, lets you edit them, fills only selected supported fields, and checks the result. You control consent, Next and Submit. LinkedIn is excluded.
 
-## Install
+## Install and connect
 
-1. In Chrome open `chrome://extensions`. In Brave open `brave://extensions`.
-2. Enable **Developer mode**, choose **Load unpacked**, and select this folder:
+1. Open `chrome://extensions` or `brave://extensions`, enable Developer mode, choose Load unpacked, and select `C:\SecondBrain\PROJECTS\PROJECT_AI_JOB_HARNESS\browser-extension`.
+2. Pin Apply Companion, local review. Open an employer application and click the extension icon to grant access to that tab.
+3. Expand Form options and connection in the panel and copy its extension ID.
+4. In [CareerOps Config](http://127.0.0.1:3011/config), select and configure your provider. Paste the extension ID in the application assistant connection section, pair it, and copy the pairing token.
+5. Paste the token into the extension and choose Save connection. Check confirms the paired provider. Keep CareerOps running on this computer while preparing AI answers.
 
-   `C:\SecondBrain\PROJECTS\PROJECT_AI_JOB_HARNESS\browser-extension`
+Use a current Chrome or Brave release with Chromium side panels. The extension needs no build or special browser session. Its bundled vendor files must remain present. After an update, reload the unpacked extension. An extracted release ZIP can also be loaded unpacked.
 
-3. Pin **Apply Companion, local review** in your browser toolbar.
-4. Open an employer application form in its own tab and click the extension icon. The side panel opens for that tab.
+The connection is fixed to `http://127.0.0.1:3011/api/application-assistant`. Chrome's loopback host permission cannot restrict a port, so the extension CSP and request code restrict network requests to that local app. Pairing binds the token to your extension's origin. Provider credentials stay in CareerOps. Disconnect removes the browser's pairing token, without deleting profile data.
 
-Use a current Chrome or Brave version with Chromium side panel support. No build, API key, local server or special browser session is needed. The bundled `vendor` files must remain alongside the extension. A release ZIP is also available under `work/releases`; extract it first, then load the extracted folder.
+## Prepare an application
 
-## Use
+1. In Profile & resume, choose a PDF or plain text resume, up to 3 MB. Extraction is local, supports up to 40 pages and can miss scanned text or links. Review the extracted text and explicitly enable its use for drafting. The original file remains available for a separately selected attachment.
+2. Check contact suggestions, copy accurate values into your profile, and save the reviewed profile. Add factual project experience and preferences in Reviewed experience and context. Leave unknown facts blank.
+3. Choose Understand this form. The panel scans questions, labels, help text, nearby role context and available choices. If enabled, it may open and close at most 12 supported dropdowns to read choices. It selects no options during inspection.
+4. The chosen AI interprets the form with your reviewed facts and allowed saved memories. Read its confidence, explanation and source evidence. Unknown or unsupported facts become questions. Eligibility, salary, sponsorship, demographic and other sensitive facts are never inferred. Consent always remains on the website.
+5. Review prose drafts in the editor. Correct them if needed, then choose Use reviewed answer. Choose Use once, Remember on this site, or Remember on all sites before approving an answer. Supported drafts become selected proposals. Unsupported controls retain a reviewed answer with Copy current answer.
+6. Select any other proposals you want to use, then choose Fill selected fields. The extension checks retained values, rescans, preserves existing answers, and keeps failures available to copy. Review the website yourself, including all choices and attachments, before choosing Next or Submit.
 
-1. In **Profile & resume**, select your PDF or plain text resume, up to 3 MB. The original file is stored locally for attachment. PDF extraction is local and supports up to 40 pages. Image-only PDFs need external OCR or manual profile entry.
-2. Review contact suggestions. A clear first-line name, explicit international phone, unique email and top-of-page links can be proposed. Click **Copy to profile** for each correct value, enter other contact fields, then **Save reviewed profile**. No extracted fact fills an application before you review and save it. First and last names are entered explicitly, since splitting names is culturally ambiguous.
-3. In **Review**, click **Scan page**. The extension lists questions first, then grounded proposals, manual controls and existing answers. Nothing is changed by a scan.
-4. Give unknown answers inline. Choose **Use once**, **Remember on this site**, or **Remember on all sites**, then **Use answer**. Saved answers require matching question wording, context, type and option labels. They are proposed for review on future forms.
-5. Review every value. Known profile fields start selected. Resume attachment and all remembered answers start unselected and require your choice on every new page. Salary, eligibility, sponsorship and other sensitive facts are never inferred from the resume or context.
-6. Choose **Fill selected fields**. The extension changes only the reviewed empty controls. It preserves existing answers, reports rejected values, and never clicks page buttons. Review the website yourself. Choose Next and Submit yourself.
+Nothing is filled just because a model answered. All initial proposals start unselected. A fresh form or changed field requires review again. User-edited drafts survive same-page rescans when the field identity and signature remain unchanged. If reviewed facts or the form change during AI preparation, the result is rejected and you can retry.
 
-Enable **Watch for new fields** for a local scan every 1.8 seconds while this Review panel is visible. Newly revealed questions appear without waiting for another manual scan. It does not fill automatically. Draft answers survive same-page rescans. Page navigation requires a fresh review; navigating to another origin can also require clicking the extension icon again to grant access. Watching stops on access failure or an excluded site. With watching off, use Scan page after revealing fields or advancing a step.
+Watch for new fields runs a local scan every 1.8 seconds while Review is visible. It pauses during AI preparation and never calls a model or fills automatically. After revealing a new section or advancing a step, use Understand this form again to obtain contextual drafts. Local quick-fill, known fields only uses exact saved facts without AI. A provider error never silently falls back to another provider.
 
-## What it supports
+## Supported controls and recovery
 
-- Labelled, visible, editable native text inputs, textareas, single selects, radio groups with fieldset legends, and explicit resume file inputs on the top-level page.
-- Exact profile label matching, exact option matching, reviewed one-time answers, resume attachments that match the input's accepted file types, and per-origin or all-site answer memory.
-- React-style native value setters plus input/change events, with a retained-value check and manual recovery when the website rejects a value.
+Supported top-level controls include labelled native text fields, textareas, single and multiple selects, radio groups, labelled non-consent checkbox groups, explicit resume inputs, and conservatively associated ARIA combobox/listbox widgets. Option labels must match observed choices exactly. Native value setters and input/change events support controlled page inputs, with a retained-value check after filling.
 
-Custom ATS comboboxes, contenteditable editors, shadow DOM, every embedded frame, unlabeled controls, checkboxes, consent, account passwords, CAPTCHA, page buttons and pagination are manual. Workday and other complex ATS forms can have supported native fields mixed with unsupported widgets. This is not universal ATS automation and does not draft essays or infer work history. Context notes stay beside the form as your reference.
+Open shadow-root controls are included where readable; closed components may need manual entry. Complex widgets with no trustworthy option association, all embedded frames, unlabeled controls, account passwords, CAPTCHA and consent require manual interaction. A known labelled unsupported control can still receive a contextual draft to review and copy. Open a trusted embedded employer form in its own tab when possible. This is bounded assistance, not universal ATS automation.
 
-LinkedIn's apex domain and every subdomain are blocked, including trailing-dot hosts. All frames are excluded, so LinkedIn embeds cannot be accessed either. The worker validates the tab URL before injection, the page function checks its own URL and top-frame identity on every execution, and filling is bound to the scanned document ID, document token, full URL and field signature. No background content script, broad host permission or page message bridge is installed.
+LinkedIn's apex domain and every subdomain, including trailing-dot hosts, are blocked before injection and inside each page operation. Page identity, document ID, URL, token and field signature are checked before filling. The extension has no background content script or broad employer-site host access. It never clicks navigation or submit controls. Dropdown inspection and filling only act on identified form controls.
 
-## Storage and privacy
+## Memory and privacy
 
-Resume bytes, extracted text, reviewed profile, context and answers live in `chrome.storage.local`, restricted to trusted extension contexts. They persist across browser restarts and extension reloads in this browser profile. They are not synchronized to other browsers. Browser profile deletion, clearing extension data or uninstalling the extension can remove them. Browser storage is not an encrypted vault.
+Reviewed profile, resume bytes/text, context and answers are saved in this browser profile's `chrome.storage.local`, restricted to trusted extension contexts. They survive browser restarts and extension reloads until deleted, browser data is cleared, or the extension is removed. They are not synchronized to other browsers or stored in an encrypted vault.
 
-In **Answers**, edit or delete remembered answers and export/import a JSON backup. Backups include profile, context and answers, but exclude resume files. Import merges answers by exact question and scope, replacing matching entries, and updates profile fields from the backup. Review imported data before filling. Backups contain personal information; store them privately. Use **Remove** in Profile & resume to delete the saved resume. Profile fields and context remain independently editable.
+The pairing token is kept separately in trusted extension storage and CareerOps' private local pairing configuration. It is never included in model input or exported backups. CareerOps also caches generated plans and their source quotations locally under `.harness/application-plans` in its data directory. Cached results are reused for up to 15 minutes. Cleanup during subsequent plan generation retains at most 24 files and removes expired entries, so expired files can remain on disk until another plan is generated. Raw form input is not retained in that plan cache.
 
-The extension makes no model/API calls, has no keys, telemetry or local HTTP endpoint, and uses no remote scripts. Its CSP forbids extension network requests. After you choose Fill, the receiving website can read the values and upload the selected resume. Some websites save or process input immediately. The extension never invokes Submit, clicks a page control or presses Enter. It blocks synchronous HTML submit events during its fill operation, but it cannot guarantee that arbitrary website JavaScript will never autosave or send data through its own network code. Final submission remains your manual action.
+AI can reuse the meaning of a reviewed saved answer on a related question, within its saved site scope. Saved question metadata includes the label, help text, section, nearby text and available choices, so similar wording keeps its original context. Sensitive answers require an exact question/options match and explicit selection on every form. You can edit or delete saved answers in Answers. Multi-choice answers retain an array of choices. Context and resume remain separately reviewable.
+
+Export backup includes profile, context and answers, but no resume bytes or pairing token. Version 2 backups support multiple choices; version 1 backups still import. Imported facts require review and saving before AI uses them. Backups contain personal information and should be kept private.
+
+Choosing Understand sends form context and reviewed text facts to the local CareerOps bridge. Codex and DeepSeek use their configured provider; Ollama uses your local model. Unreviewed resume text, resume file bytes and pairing credentials are excluded from model requests. No telemetry, remote scripts or automatic provider fallback are included.
+
+Choosing Fill shares the selected values with the employer website. Websites can save or process values immediately. The extension blocks synchronous HTML submit events during filling but cannot prevent arbitrary website JavaScript from autosaving. Final submission is your manual action.
 
 ## Verification and development
 
@@ -53,12 +59,12 @@ npm test
 npm run fixture
 ```
 
-The form fixture is at `http://127.0.0.1:3778/fixtures/application.html`. It uses synthetic content and a local submission counter. Load the extension in a test browser profile, enter synthetic profile data, scan this page, answer an eligibility question, choose fields, fill, and verify consent stays untouched and the submission count stays zero. Reveal another question to verify Watch mode. Manually submit afterward to confirm you retain control.
+The form fixture is [local application fixture](http://127.0.0.1:3778/fixtures/application.html). Load the extension in a test profile and use synthetic facts. Check native and multiple choices, dropdown inspection, stale-field rejection, manual consent, retained values and a zero submission count. Test a newly revealed question and copying an unsupported answer. Manually submit afterward to confirm you retain control.
 
-The synthetic panel preview is at `http://127.0.0.1:3778/preview?tab=1`. It previews the interface with fake browser APIs and synthetic contact data; it cannot fill a real page. The development server binds only to `127.0.0.1` and serves a fixed allowlist. It is never required for the installed extension.
+The [synthetic panel preview](http://127.0.0.1:3778/preview?tab=1) uses fake browser APIs, synthetic resume data and a deterministic simulated AI response. It makes no real model call and cannot fill a real application. Click Understand this form to review grounded prose, salary clarification, multiple tools and an unsupported editor. Its fill action changes only the in-memory demonstration snapshot.
 
-Tests cover mapping, unknown answers, scoped memory, currency-sensitive option matching, consent, existing values, direct DOM filling, zero submit/click counts, synchronous submit interception, stale documents/fields, dynamic questions, file acceptance and LinkedIn/frame exclusion. The DOM suite does not prove compatibility with every ATS or installed-extension behavior in Chrome/Brave. Perform the fixture smoke check after installing.
+The fixture server binds to `127.0.0.1` and serves a fixed allowlist. It is not required by an installed extension. Tests cover reviewed context boundaries, response merging, source/copy behavior, sensitive and consent guards, multi-choice mapping, transport restrictions, DOM controls, exact memory and stale identities. These checks do not prove compatibility with every live ATS or replace an installed-extension smoke test.
 
-`npm run vendor` recreates checked-in PDF.js modules and the Apache license from the pinned dependency. `vendor/provenance.json` records version and SHA-256 hashes. The legacy module build includes compatibility polyfills and avoids runtime CDNs. The ZIP packaging script includes only runtime files, README and third-party provenance/license.
+`npm run vendor` recreates pinned PDF.js modules and their Apache license. `vendor/provenance.json` records hashes. Packaging includes runtime files and third-party provenance; preview fixtures are excluded.
 
-Official implementation references: [Chrome activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab), [Chrome scripting](https://developer.chrome.com/docs/extensions/reference/api/scripting), [Chrome storage access levels](https://developer.chrome.com/docs/extensions/reference/api/storage), [Chrome side panels](https://developer.chrome.com/docs/extensions/reference/api/sidePanel), [Mozilla PDF.js](https://mozilla.github.io/pdf.js/examples/).
+Official references: [Chrome activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab), [Chrome scripting](https://developer.chrome.com/docs/extensions/reference/api/scripting), [Chrome storage access levels](https://developer.chrome.com/docs/extensions/reference/api/storage), [Chrome side panels](https://developer.chrome.com/docs/extensions/reference/api/sidePanel), [Mozilla PDF.js](https://mozilla.github.io/pdf.js/examples/).

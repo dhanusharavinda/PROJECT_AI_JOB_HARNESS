@@ -11,6 +11,13 @@
 <fieldset><legend>Do you have the right to work in Ireland?</legend><label><input type="radio" name="work" value="yes">Yes</label><label><input type="radio" name="work" value="no">No</label></fieldset>
 <label>Expected annual salary (EUR) <input id="salary"></label>
 <label>Why does this role interest you? <textarea id="motivation"></textarea></label>
+<section aria-labelledby="capabilities-heading"><h2 id="capabilities-heading">Capabilities and preferences</h2>
+<label>Technical skills <select id="skills" multiple aria-describedby="skills-help"><option value="js">JavaScript</option><option value="py">Python</option><option value="sql">SQL</option><option value="retired" disabled>Retired tool</option></select></label><p id="skills-help">Select all skills you can support with your experience.</p>
+<fieldset id="tools-group"><legend>Tools you use</legend><label><input type="checkbox" name="tools" value="git">Git</label><label><input type="checkbox" name="tools" value="docker">Docker</label><label><input type="checkbox" name="tools" value="legacy" disabled>Legacy tool</label></fieldset>
+<div class="field"><span id="location-label">Preferred office</span><button type="button" id="office" role="combobox" aria-labelledby="location-label" aria-haspopup="listbox" aria-controls="office-options" aria-expanded="false">Choose an office</button><div id="office-options" role="listbox" aria-labelledby="location-label" hidden></div></div>
+<div class="field"><span id="teams-label">Teams of interest</span><button type="button" id="teams" role="combobox" aria-labelledby="teams-label" aria-haspopup="listbox" aria-controls="team-options" aria-expanded="false" aria-multiselectable="true">Choose teams</button><div id="team-options" role="listbox" aria-labelledby="teams-label" aria-multiselectable="true" hidden></div></div>
+<div class="field"><span id="editor-label">Additional relevant experience</span><p id="editor-help">Describe a project and the result you personally delivered.</p><div id="rich-editor" role="textbox" contenteditable="true" aria-labelledby="editor-label" aria-describedby="editor-help" style="border:1px solid #789;min-height:60px"></div></div>
+</section>
 <label><input id="consent" type="checkbox" required> I agree to the privacy policy</label>
 <button type="button" id="add-question">Reveal another question</button>
 <div id="extra"></div>

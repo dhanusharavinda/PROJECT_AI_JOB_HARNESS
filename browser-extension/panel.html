@@ -2,35 +2,52 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Apply Companion</title><link rel="stylesheet" href="panel.css"></head>
 <body>
-  <header><div><h1>Apply Companion</h1><p>Local preparation. You submit.</p></div><span class="local-label">On this device</span></header>
+  <header><div><h1>Apply Companion</h1><p>Understand. Review. You submit.</p></div><span class="local-label">Your browser session</span></header>
   <nav aria-label="Workspace"><button data-tab="review" aria-current="page">Review</button><button data-tab="profile">Profile &amp; resume</button><button data-tab="memory">Answers</button></nav>
   <div id="status" role="status" aria-live="polite"></div>
   <main>
     <section id="review" aria-label="Application review">
-      <div class="section-heading"><h2>This application</h2><button id="scan">Scan page</button></div>
+      <div class="section-heading"><h2>This application</h2><button id="scan" class="quiet">Rescan</button></div>
       <p id="target">Open an application, then click the extension icon.</p>
-      <label class="check-line"><input type="checkbox" id="watch"> Watch for new fields while this panel is open</label>
-      <p class="hint">Review proposed values, answer anything missing, then fill selected fields. Choose Next and Submit yourself on the website. Consent always stays manual.</p>
+      <button id="understand" class="primary full-width">Understand this form</button>
+      <p id="agent-summary" class="hint">Draft answers from your reviewed profile, resume and saved answers using the AI selected in CareerOps.</p>
+      <ol id="agent-progress" aria-label="Form preparation progress" hidden><li data-step="scan">Read form</li><li data-step="inspect">Read choices</li><li data-step="interpret">Understand</li><li data-step="review">Review</li></ol>
+      <details class="review-options"><summary>Form options and connection</summary>
+        <label class="check-line"><input type="checkbox" id="inspect-options" checked> Inspect supported dropdowns to read their choices</label>
+        <p class="hint">May briefly open and close up to 12 dropdowns. No option is selected.</p>
+        <label class="check-line"><input type="checkbox" id="watch"> Watch for new fields while this panel is open</label>
+        <button id="quick-fill">Local quick-fill, known fields only</button>
+        <p class="hint">Quick-fill uses exact saved facts without AI. New fields are never filled automatically.</p>
+        <div class="connection"><h3>CareerOps connection</h3>
+          <p id="connection-status" class="hint">Connect to the local CareerOps app for AI drafts.</p>
+          <p class="hint">In <a href="http://127.0.0.1:3011/config" target="_blank" rel="noreferrer">CareerOps Config</a>, choose Codex, Ollama or DeepSeek. Paste this extension ID there, then copy the pairing token.</p>
+          <div class="row"><input id="extension-id" readonly aria-label="Extension ID"><button id="copy-extension-id">Copy ID</button></div>
+          <label for="pairing-token">Pairing token</label><input id="pairing-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste token from CareerOps Config">
+          <div class="row"><button id="connect">Save connection</button><button id="check-connection" class="quiet">Check</button><button id="disconnect" class="quiet" hidden>Disconnect</button></div>
+          <p class="hint">Understanding sends this form and your reviewed facts to CareerOps on this computer. Codex and DeepSeek use their configured provider; Ollama uses your local model. No automatic provider fallback.</p>
+        </div>
+      </details>
       <p id="coverage" class="notice" hidden></p>
-      <div id="plan"><div class="empty"><h3>Start with your resume</h3><p>Choose a resume and save your reviewed contact details in Profile &amp; resume. Then scan an application page.</p><button id="setup">Set up profile</button></div></div>
+      <div id="plan"><div class="empty"><h3>Answers grounded in your experience</h3><p>Review your resume and profile once. Then understand the application, check each draft and fill the answers you choose.</p><button id="setup">Review profile &amp; resume</button></div></div>
       <div id="fill-bar" hidden><p id="selection-count"></p><button id="fill" class="primary">Fill selected fields</button><p class="hint">Filling shares these values with this website. Some websites save as you type.</p></div>
     </section>
     <section id="profile" aria-label="Profile and resume" hidden>
-      <h2>Your resume</h2><p class="hint">PDF or plain text, up to 3 MB. Parsing happens inside this extension. Nothing is sent to an AI service.</p>
+      <h2>Your resume</h2><p class="hint">PDF or plain text, up to 3 MB. Text extraction happens inside this extension. Review the extracted text before making it available to AI.</p>
       <label for="resume-file">Choose resume</label><input type="file" id="resume-file" accept=".pdf,.txt,application/pdf,text/plain">
       <div class="row"><p id="resume-name">No resume saved.</p><button id="remove-resume" class="quiet" hidden>Remove</button></div>
       <details><summary>Read extracted text</summary><textarea id="resume-text" readonly rows="10" aria-label="Extracted resume text"></textarea><p class="hint">Scanned PDFs need OCR elsewhere. Extraction can miss text or links.</p></details>
+      <label class="check-line"><input type="checkbox" id="resume-reviewed"> I reviewed the extracted text. Use it to draft my answers.</label>
       <div id="suggestions" hidden><h3>Found in your resume</h3><p class="hint">Check each suggestion before copying it to your profile.</p><div id="suggestion-list"></div></div>
-      <h2>Reviewed profile</h2><p class="hint">Only saved fields are used. These facts are never inferred from unreviewed resume text. Leave unknown facts blank.</p>
-      <form id="profile-form"><div id="profile-fields"></div><label for="context">Additional context, for your reference</label><textarea id="context" rows="6" maxlength="30000" placeholder="Notes you want beside your application"></textarea><p class="hint">Context stays visible as a reference. Free-text questions need your own answer; no model invents one.</p><button type="submit" class="primary">Save reviewed profile</button></form>
+      <h2>Reviewed profile</h2><p class="hint">Only saved facts are used. Leave unknown facts blank. Eligibility, salary and demographic answers always need your explicit answer.</p>
+      <form id="profile-form"><div id="profile-fields"></div><label for="context">Reviewed experience and context</label><textarea id="context" rows="6" maxlength="10000" placeholder="Projects, preferences and facts you want the assistant to know"></textarea><p class="hint">Saving confirms these notes are accurate. AI can use them as evidence for future answers.</p><button type="submit" class="primary">Save reviewed profile</button></form>
     </section>
     <section id="memory" aria-label="Remembered answers" hidden>
-      <h2>Remembered answers</h2><p class="hint">Exact questions and choices only. Sensitive answers need your approval on every form. Consent is never filled.</p>
+      <h2>Remembered answers</h2><p class="hint">AI can reuse the meaning of your reviewed answers for related questions within their saved scope. Sensitive answers require an exact match and your approval on every form.</p>
       <div class="row"><button id="export">Export backup</button><label class="file-button" for="import">Import backup<input id="import" type="file" accept=".json,application/json"></label></div>
       <p class="hint">Saved in this browser profile until you delete it or remove the extension. Backups include profile, context and answers, but no resume file. Keep them private.</p>
       <div id="answers"></div>
     </section>
   </main>
-  <footer>LinkedIn and every LinkedIn subdomain are excluded. Embedded frames, custom widgets and final submission stay with you.</footer>
+  <footer>Review every answer. You control Next, consent and Submit. LinkedIn and its subdomains are excluded. Unsupported controls get ready-to-copy answers.</footer>
   <script type="module" src="src/panel.mjs"></script>
 </body></html>

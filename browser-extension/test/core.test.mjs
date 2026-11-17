@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isAllowedUrl, classify, questionKey, semanticKey, matchingOption, resumeSuggestions, buildPlan } from '../src/core.mjs';
+import { isAllowedUrl, classify, questionKey, semanticKey, matchingOption, resumeSuggestions, buildPlan, isSensitive } from '../src/core.mjs';
 const f = (label, type = 'text', extra = {}) => ({ label, type, context: '', filled: false, ...extra });
 const state = { profile: { firstName: 'Alex', email: 'alex@example.com', country: 'Ireland', fullName: 'Alex Example' }, answers: [] };
 test('LinkedIn exclusion covers apex, all subdomains, case, trailing dot and rejects unsafe schemes', () => {
@@ -50,3 +50,16 @@ test('local resume suggestions only propose unique contact evidence', () => {
   assert.equal(resumeSuggestions('Curriculum Vitae\nAlex Example').fullName, undefined);
 });
 test('plan refuses LinkedIn even if a caller bypasses the worker', () => assert.throws(() => buildPlan({ url: 'https://a.b.linkedin.com', fields: [] }, state), /excluded/));
+
+
+test('sensitive paraphrases require explicit answers and contextual memory never crosses changed country hints', () => {
+  for (const label of ['Are you legally entitled to work?', 'Expected pay', 'What are your pronouns?', 'Reasonable accommodations', 'Immigration status', 'Resident status', 'Desired pay', 'Hourly rate', 'Annual gross', 'Equal opportunities', 'Self-identification', 'Country of birth']) {
+    assert.equal(isSensitive(f(label)), true, label);
+    assert.equal(classify(f(label), state, 'https://example.com').status, 'question', label);
+  }
+  const field = f('Are you legally entitled to work?', 'text', { help: 'For employment in Ireland', section: 'Eligibility', nearbyText: 'Confirm your work rights' });
+  const stored = { ...state, answers: [{ key: questionKey(field), scope: '*', value: 'Yes' }] };
+  assert.equal(classify(field, stored, 'https://example.com').value, 'Yes');
+  assert.equal(classify({ ...field, help: 'For employment in the United States' }, stored, 'https://example.com').status, 'question');
+  assert.notEqual(questionKey(field), questionKey({ ...field, nearbyText: 'Confirm your residency status' }));
+});

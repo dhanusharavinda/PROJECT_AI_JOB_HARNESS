@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 const root = new URL('../', import.meta.url);
-const files = new Set(['/panel.css', '/src/panel.mjs', '/src/core.mjs', '/vendor/pdf.mjs', '/vendor/pdf.worker.mjs', '/fixtures/preview.mjs', '/fixtures/application.html', '/fixtures/application.js']);
+const files = new Set(['/panel.css', '/src/panel.mjs', '/src/core.mjs', '/src/agent-client.mjs', '/vendor/pdf.mjs', '/vendor/pdf.worker.mjs', '/fixtures/preview.mjs', '/fixtures/application.html', '/fixtures/application.js']);
 const server = createServer(async (request, response) => {
   try {
     if (request.method !== 'GET') { response.writeHead(405); response.end(); return; }

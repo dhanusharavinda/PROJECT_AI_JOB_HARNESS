@@ -14,10 +14,12 @@ export function isAllowedUrl(value) {
   } catch { return false; }
 }
 export function isConsent(field) {
-  return /\b(consent|agree|agreement|certify|certification of accuracy|terms|privacy|marketing|subscribe|newsletter|attest|acknowledge|declaration|electronic signature|signature|opt in|opt out|contact you|contact me|receive updates|receive communications|receive emails|personal data|data processing|data retention|permission to)\b/i.test(`${field.label} ${field.context || ''}`);
+  return /\b(consent|agree|agreement|certify|certification of accuracy|terms|privacy|marketing|subscribe|newsletter|attest|acknowledge|declaration|electronic signature|signature|opt in|opt out|contact you|contact me|receive updates|receive communications|receive emails|personal data|data processing|data retention|permission to)\b/i.test([field.label, field.context, field.help, ...(field.options || []).map(option => option.label)].join(' '));
 }
+export const SENSITIVE_FIELD_PATTERN = String.raw`\b(authori[sz]|eligible|eligibility|visa|sponsor|sponsorship|citizen|citizenship|permit|right to work|salary|compensation|pay expectation|remuneration|disability|disabled|gender|sex|race|ethnic|veteran|religion|criminal|conviction|background check|date of birth|birth date|age|nationality|marital|medical|health|social security|passport|national insurance|relocat|notice period|start date|available to start|conflict of interest|political|sexual|orientation|legally? (?:entitled|allowed|permitted|able)|legal (?:right|entitlement)|work rights|immigration|residen(?:cy|t) status|expected pay|desired pay|wages?|hourly rate|annual gross|pronouns?|accommodations?|equal opportunit|equal employment|self.identif|protected characteristic|racial|ancestry|country of birth|economic background)\w*`;
+const sensitivePattern = new RegExp(SENSITIVE_FIELD_PATTERN, 'i');
 export function isSensitive(field) {
-  return /\b(authori[sz]|eligible|eligibility|visa|sponsor|sponsorship|citizen|citizenship|permit|right to work|salary|compensation|pay expectation|remuneration|disability|disabled|gender|sex|race|ethnic|veteran|religion|criminal|conviction|background check|date of birth|birth date|age|nationality|marital|medical|health|social security|passport|national insurance|relocat|notice period|start date|available to start|conflict of interest|political|sexual|orientation)\w*/i.test(`${field.label} ${field.context || ''}`);
+  return sensitivePattern.test([field.label, field.context, field.help, field.section, field.nearbyText].filter(Boolean).join(' '));
 }
 const ALIASES = {
   firstName: ['first name', 'given name'], lastName: ['last name', 'surname', 'family name'],
@@ -41,35 +43,43 @@ export function semanticKey(field) {
   return keys[0];
 }
 export const exactText = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-export const questionKey = field => JSON.stringify([exactText(field.label), exactText(field.context), field.type,
-  (field.options || []).map(option => exactText(option.label)).sort()]);
+export const questionKey = field => JSON.stringify(['context-v2', exactText(field.label), exactText(field.context), exactText(field.help), exactText(field.section), exactText(field.nearbyText), field.type,
+  (field.options || []).map(option => exactText(option.label)).sort(), Boolean(field.multiple)]);
 export function answerFor(field, answers, origin) {
   const key = questionKey(field);
   const matches = (answers || []).filter(answer => answer.key === key && (answer.scope === '*' || answer.scope === origin));
   return matches.find(answer => answer.scope === origin) || matches.find(answer => answer.scope === '*');
 }
 export function matchingOption(field, value) {
-  if (!['select', 'radio'].includes(field.type)) return { value: String(value) };
+  if (!['select', 'radio', 'checkbox-group', 'combobox', 'listbox'].includes(field.type)) return typeof value === 'string' && value.trim() ? { value } : null;
+  if (field.multiple || field.type === 'checkbox-group') {
+    if (!Array.isArray(value) || !value.length || value.some(item => typeof item !== 'string') || new Set(value.map(exactText)).size !== value.length) return null;
+    const matches = value.map(label => (field.options || []).filter(option => !option.disabled && exactText(option.label) === exactText(label)));
+    if (matches.some(options => options.length !== 1 || (field.options || []).filter(option => option.value === options[0].value).length !== 1)) return null;
+    return { value: matches.map(options => options[0].label), optionValues: matches.map(options => options[0].value) };
+  }
+  if (typeof value !== 'string') return null;
   const options = (field.options || []).filter(option => !option.disabled && exactText(option.label) === exactText(value));
-  return options.length === 1 ? { value: options[0].label, optionValue: options[0].value } : null;
+  return options.length === 1 && (field.options || []).filter(option => option.value === options[0].value).length === 1 ? { value: options[0].label, optionValue: options[0].value } : null;
 }
 export function classify(field, state, origin) {
   if (field.filled) return { status: 'existing', reason: 'Already filled. Preserved.' };
   if (isConsent(field) || field.type === 'checkbox') return { status: 'manual', reason: 'Read and choose this directly on the page.' };
-  if (field.unsupported) return { status: 'manual', reason: 'Custom control. Complete this directly on the page.' };
-  if (!field.label.trim()) return { status: 'manual', reason: 'Unlabelled control. Complete this directly on the page.' };
+  const sensitive = isSensitive(field);
+  const remembered = answerFor(field, state.answers, origin);
+  const key = !sensitive && semanticKey(field);
+  const value = remembered?.value ?? (key ? state.profile?.[key] : undefined);
+  if (field.unsupported || !field.label.trim()) return { status: 'manual', copyOnly: true, sensitive,
+    ...(value !== undefined && value !== '' ? { value, source: remembered ? 'Remembered answer, copy only' : `Reviewed profile: ${PROFILE_FIELDS[key]}` } : {}),
+    reason: field.manualReason || (!field.label.trim() ? 'Unlabelled control. Review its nearby context and copy an answer if appropriate.' : 'Custom control. Copy the answer and complete this directly on the page.') };
   if (field.type === 'file') {
     const resume = /^(upload |attach |your )?(resume|cv|curriculum vitae|resume cv|cv resume)( file| upload| attachment)?$/i.test(normalize(field.label));
     return resume && state.resume ? { status: 'proposed', value: state.resume.name, source: 'Selected resume', file: true, sensitive: true }
       : { status: 'manual', reason: resume ? 'Choose a resume in Profile first, or upload it on the page.' : 'Choose this attachment directly on the page.' };
   }
-  const sensitive = isSensitive(field);
-  const remembered = answerFor(field, state.answers, origin);
-  const key = !sensitive && semanticKey(field);
-  const value = remembered?.value ?? (key ? state.profile?.[key] : undefined);
-  if (value === undefined || value === '') return { status: 'question', sensitive, reason: sensitive ? 'Your explicit answer is required. No inference is used.' : 'No reviewed fact or exact remembered answer matches.' };
+  if (value === undefined || value === '' || Array.isArray(value) && !value.length) return { status: 'question', sensitive, reason: sensitive ? 'Your explicit answer is required. No inference is used.' : 'No reviewed fact or exact remembered answer matches.' };
   const match = matchingOption(field, value);
-  if (!match) return { status: 'question', sensitive, reason: 'Saved answer does not exactly match one available choice.' };
+  if (!match) return { status: 'question', sensitive, reason: 'Saved answer does not exactly match the available choices.' };
   return { status: 'proposed', ...match, sensitive, reviewRequired: Boolean(remembered), source: remembered ? `Remembered answer (${remembered.scope === '*' ? 'all sites' : 'this site'})` : `Reviewed profile: ${PROFILE_FIELDS[key]}` };
 }
 export function buildPlan(snapshot, state) {

@@ -20,6 +20,24 @@ const assistantRoutePath = 'app/api/assistant/route.ts';
 const spawnCliPath = 'lib/spawn-cli.mjs';
 const cvPdfRoutePath = 'app/api/cv-pdf/route.ts';
 const coverButtonPath = 'components/cover-draft-button.tsx';
+const proxyPath = 'proxy.ts';
+
+function installApplicationAssistantProxy(source) {
+  if (source.includes('isApplicationAssistantBridgeRequest')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  return replaceAnchor(source,
+    'import { NextResponse } from "next/server";',
+    'import { NextResponse } from "next/server";' + newline
+      + 'import { isApplicationAssistantBridgeRequest } from "@/lib/application-assistant-proxy.mjs";', proxyPath)
+    .replace('export function proxy(req: NextRequest) {', [
+      'export function proxy(req: NextRequest) {',
+      '  // This route authenticates its paired extension token itself.',
+      '  if (isApplicationAssistantBridgeRequest({ pathname: req.nextUrl.pathname,',
+      '    host: req.headers.get("host"), origin: req.headers.get("origin"),',
+      '    claimedOrigin: req.headers.get("x-apply-companion-origin"),',
+      '    authorization: req.headers.get("authorization"), method: req.method })) return NextResponse.next();',
+    ].join(newline));
+}
 
 function installShortCoverButton(source) {
   if (source.includes('HarnessCoverDraftButton as CoverDraftButton')) return source;
@@ -207,6 +225,16 @@ function installModelPanel(source) {
     ].join(newline),
     configPagePath,
   );
+}
+
+function installApplicationAssistantPanel(source) {
+  if (source.includes('<ApplicationAssistantPanel />')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  return replaceAnchor(source,
+    'import { TailoringProviderPanel } from "@/components/tailoring-provider-panel";',
+    'import { TailoringProviderPanel } from "@/components/tailoring-provider-panel";' + newline
+      + 'import { ApplicationAssistantPanel } from "@/components/application-assistant-panel";', configPagePath)
+    .replace('<TailoringProviderPanel />', '<TailoringProviderPanel />' + newline + '        <ApplicationAssistantPanel />');
 }
 
 function installSearchEntry(source) {
@@ -436,6 +464,8 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
     [jobStorePath, installModelJobGate],
   ];
   if (overlayDir === defaultOverlayDir) transforms.push([todayPath, installSearchEntry], [portalsPagePath, installPortalsEditor],
+    [configPagePath, installApplicationAssistantPanel],
+    [proxyPath, installApplicationAssistantProxy],
     [cvPdfRoutePath, installDocumentDownloadName],
     [coverButtonPath, installShortCoverButton],
     [pipelinePagePath, installKanban],
