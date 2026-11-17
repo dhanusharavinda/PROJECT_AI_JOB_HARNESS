@@ -5,13 +5,13 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
-type SourceResult = { status: string; added: number; fetched?: number; eligible?: number; duplicates?: number; rejected?: number; limited?: number; reasons?: Record<string, number>; scannedBoards?: number; availableBoards?: number; checkpointAvailable?: boolean; invalid?: number; sourceStatus?: Record<string, string>; reason?: string; warnings?: string[] };
-type Usage = { estimatedUsd: number; costBasis: string; modelTokens: number; actorRuns: number; reportedUsd: number; estimatedOnlyUsd: number };
+type SourceResult = { status: string; added: number; fetched?: number; eligible?: number; duplicates?: number; rejected?: number; limited?: number; resultLimitReached?: boolean; reasons?: Record<string, number>; scannedBoards?: number; availableBoards?: number; checkpointAvailable?: boolean; invalid?: number; sourceStatus?: Record<string, string>; reason?: string; warnings?: string[] };
+type Usage = { estimatedUsd: number; costBasis: string; modelTokens: number; actorRuns: number; reportedUsd: number; estimatedOnlyUsd: number; actors?: { actor: string; reported: boolean }[] };
 type Evaluation = {jobs: number; scored: number; pending: number; calls: number; unmetered: number; tokens: number; cached: number};
-type Receipt = { label?: string; evaluation?: Evaluation; startedAt: string; finishedAt: string | null; employer?: SourceResult; broad?: SourceResult; linkedin?: SourceResult; fantastic?: SourceResult; sources?: Record<string, SourceResult>; usage?: Usage };
+type Receipt = { label?: string; evaluation?: Evaluation; startedAt: string; finishedAt: string | null; employer?: SourceResult; broad?: SourceResult; linkedin?: SourceResult; fantastic?: SourceResult; irishjobs?: SourceResult; indeed?: SourceResult; sources?: Record<string, SourceResult>; usage?: Usage };
 type Source = { id: string; label: string; enabled: boolean; paid: boolean };
 type Configuration = { sources: Source[]; tokenSet: boolean; perRunCapUsd: number; settings: { mode: string } };
-const labels: Record<string, string> = { employer: "Career Ops employer boards", broad: "Career Ops broad ATS", linkedin: "LinkedIn Jobs", fantastic: "Fantastic.jobs career sites" };
+const labels: Record<string, string> = { employer: "Career Ops employer boards", broad: "Career Ops broad ATS", linkedin: "LinkedIn Jobs", fantastic: "Fantastic.jobs career sites", irishjobs: "IrishJobs", indeed: "Indeed Ireland" };
 const money = (value: number) => new Intl.NumberFormat("en-IE", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(value);
 const when = (value: string) => new Date(value).toLocaleString("en-IE", { timeZone: "Europe/Dublin", dateStyle: "medium", timeStyle: "short" });
 
@@ -22,6 +22,7 @@ function sourceText(source: SourceResult) {
   const counts = [
     source.scannedBoards === undefined ? "" : source.scannedBoards + (source.availableBoards === undefined ? "" : " of " + source.availableBoards) + " boards scanned",
     source.fetched === undefined ? "" : source.fetched + " collected",
+    source.resultLimitReached ? "collection limit reached" : "",
     source.invalid ? source.invalid + " unusable records" : "",
     source.eligible === undefined ? "" : source.eligible + " eligible",
     source.duplicates === undefined ? "" : source.duplicates + " duplicates",
@@ -36,8 +37,12 @@ function sourceText(source: SourceResult) {
 function usageText(usage: Usage | undefined) {
   if (!usage) return "Usage was not recorded for this run.";
   const amount = money(usage.estimatedUsd);
-  const cost = usage.costBasis === "upper-bound" ? "Up to " + amount
-    : usage.costBasis === "mixed" ? money(usage.reportedUsd) + " reported + up to " + money(usage.estimatedOnlyUsd) : amount + " reported";
+  const extraPlatformUsage = usage.actors?.some(call => !call.reported &&
+    (call.actor === "blackfalcondata/irishjobs-scraper" || call.actor === "kaix/indeed-scraper"));
+  const pending = (usd: number) => extraPlatformUsage ? money(usd) + " reserved (platform usage can be extra)" : "up to " + money(usd);
+  let cost = amount + " reported";
+  if (usage.costBasis === "upper-bound") cost = pending(usage.estimatedUsd);
+  if (usage.costBasis === "mixed") cost = money(usage.reportedUsd) + " reported + " + pending(usage.estimatedOnlyUsd);
   return "Collection · " + cost + " · " + usage.modelTokens.toLocaleString("en-IE") + " model tokens · " + usage.actorRuns + " Apify " + (usage.actorRuns === 1 ? "run" : "runs");
 }
 
@@ -52,7 +57,7 @@ function evaluationText(value: Evaluation) {
 
 function sourceEntries(receipt: Receipt) {
   if (receipt.sources) return Object.entries(receipt.sources);
-  return (["employer", "broad", "linkedin", "fantastic"] as const).flatMap(id => receipt[id] ? [[id, receipt[id]] as const] : []);
+  return (["employer", "broad", "linkedin", "fantastic", "irishjobs", "indeed"] as const).flatMap(id => receipt[id] ? [[id, receipt[id]] as const] : []);
 }
 
 export function JobPipelineRunner() {
@@ -112,8 +117,9 @@ export function JobPipelineRunner() {
     </div>
     {configuration && <div className="space-y-1 text-xs text-muted">
       {!enabled.length ? <p>Enable a job source in Config to start.</p> : !pick && <p>Enabled sources: {enabled.map(source => source.label).join(", ")}.</p>}
-      {selected.length > 0 && <p>{paid > 0 && configuration.tokenSet ? "Maximum Apify spend for this selection: " + money(paid * configuration.perRunCapUsd) + ", subject to the remaining monthly budget."
-        : paid > 0 ? "Save an Apify token in Config to run the selected paid sources." : "Selected sources use no Apify credits."}</p>}
+      {selected.length > 0 && <p>{paid > 0 ? "Actor charge limits total " + money(paid * configuration.perRunCapUsd) + " across the selected paid sources, subject to the remaining harness budget." + (selected.some(source => source.id === "irishjobs" || source.id === "indeed") ? " Apify platform usage is extra for IrishJobs and Indeed." : "")
+        : "Selected sources use no Apify credits."}</p>}
+      {paid > 0 && !configuration.tokenSet && <p><Link href="/config#linkedin-settings" className="text-brand-text underline">Save an Apify token</Link> to run the selected paid sources.</p>}
     </div>}
     <p className="text-xs text-muted">New eligible jobs are queued for fit evaluation. Each run shows its collection charges and subsequent evaluation usage.</p>
     {receipt && <div aria-live="polite" className="space-y-1 text-sm">

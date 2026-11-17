@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { ApifySpendPanel } from "@/components/apify-spend-panel";
+import { ScraperControls } from "@/components/scraper-controls";
 import { JobSourceSettingsPanel } from "@/components/job-source-settings-panel";
 import { JobSettingsPanel } from "@/components/job-settings-panel";
 import { LinkedinSettingsPanel } from "@/components/linkedin-settings-panel";
@@ -13,11 +15,11 @@ import { CadenceSettings } from "@/components/followups/cadence-settings";
 import { TemplatesSection } from "@/components/templates/templates-section";
 
 const tasks = [
-  { id: "jobs", label: "Jobs", links: ["job-sources", "linkedin-jobs", "linkedin-jobs-panel", "project-bank", "job-automation-heading", "templates"] },
-  { id: "posts", label: "Hiring posts", links: ["linkedin-posts"] },
+  { id: "jobs", label: "Jobs", links: ["job-sources", "discovery-controls", "lookup-controls", "source-linkedin", "source-posts", "source-company", "source-profile", "source-employer", "source-broad", "source-fantastic", "source-irishjobs", "source-indeed", "apify-spend", "employer-options", "broad-options", "fantastic-options", "irishjobs-options", "indeed-options", "linkedin-job-limits", "linkedin-jobs", "linkedin-jobs-panel", "project-bank", "job-automation-heading", "templates"] },
+  { id: "posts", label: "Hiring posts", links: ["linkedin-posts", "linkedin-post-limits"] },
   { id: "schedule", label: "Events & schedule", links: ["events", "employer-scan-windows", "followup-cadence"] },
   { id: "models", label: "Models", links: ["tailoring-provider", "tailoring-provider-heading", "assistant-engine"] },
-  { id: "extensions", label: "Connections & extensions", links: ["application-assistant", "linkedin-settings", "referral-contacts", "apify"] },
+  { id: "extensions", label: "Connections & extensions", links: ["application-assistant", "linkedin-settings", "apify-limits", "referral-contacts", "apify"] },
 ] as const;
 type Task = typeof tasks[number]["id"];
 
@@ -49,7 +51,7 @@ export function HarnessConfigWorkspace({ nativeSettings }: { nativeSettings: Rea
     const reveal = () => {
       const node = document.getElementById(anchor);
       if (!node || node.closest("[hidden]")) return false;
-      let parent = node.parentElement;
+      let parent: HTMLElement | null = node;
       while (parent) { if (parent instanceof HTMLDetailsElement) parent.open = true; parent = parent.parentElement; }
       node.scrollIntoView({ block: "start" });
       return true;
@@ -73,6 +75,8 @@ export function HarnessConfigWorkspace({ nativeSettings }: { nativeSettings: Rea
     </nav>
     <div className="max-w-3xl pt-5 pb-10 [&_[id]]:scroll-mt-24">
       {area("jobs", <>
+        <ScraperControls />
+        <div id="apify-spend"><ApifySpendPanel /></div>
         <JobSourceSettingsPanel />
         <Disclosure label="LinkedIn job search"><LinkedinSettingsPanel section="jobs" /></Disclosure>
         <Disclosure label="Automatic CVs and cover letters"><JobSettingsPanel section="drafts" /></Disclosure>
@@ -94,6 +98,7 @@ export function HarnessConfigWorkspace({ nativeSettings }: { nativeSettings: Rea
         <a className={link} href="#linkedin-posts">Hiring post classifier settings</a>
       </>)}
       {area("extensions", <>
+        <a className={link} href="#apify-spend">View actual Apify spend by scraper</a>
         <div id="apify"><LinkedinSettingsPanel section="connection" /></div>
         <ApplicationAssistantPanel />
         <Disclosure label="Referral contacts"><ReferralContacts /></Disclosure>

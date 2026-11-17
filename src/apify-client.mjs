@@ -7,6 +7,8 @@ const actorIds = new Set([
   'harvestapi/linkedin-profile-scraper',
   'harvestapi/linkedin-company',
   'fantastic-jobs/career-site-job-listing-api',
+  'blackfalcondata/irishjobs-scraper',
+  'kaix/indeed-scraper',
 ]);
 
 async function request(path, token, options = {}, fetcher = fetch) {
@@ -22,8 +24,9 @@ async function request(path, token, options = {}, fetcher = fetch) {
 function settledCost(run, expectedItems) {
   if (!['SUCCEEDED','FAILED','ABORTED','TIMED-OUT'].includes(run?.status)
     || !Number.isFinite(run.usageTotalUsd) || run.usageTotalUsd < 0) return null;
-  const key = 'apify-default-dataset-item';
-  if (expectedItems && run.pricingInfo?.pricingPerEvent?.actorChargeEvents?.[key]) {
+  const fees = run.pricingInfo?.pricingPerEvent?.actorChargeEvents ?? {};
+  const key = ['apify-default-dataset-item', 'post'].find(name => Object.hasOwn(fees, name));
+  if (expectedItems && key) {
     const subtotal = run.eventUsage?.[key]?.eventTotalUsd;
     if (!(run.accountedChargedEventCounts?.[key] >= expectedItems)
       || !(subtotal >= 0) || run.usageTotalUsd + 1e-8 < subtotal) return null;
@@ -44,9 +47,10 @@ export async function runPaidActor(actor, input, { token, maxChargeUsd, fetcher 
   }
   const actorPath = actor.replace('/', '~');
   const capped = Number(maxChargeUsd.toFixed(2));
+  const runtimeLimit = ['blackfalcondata/irishjobs-scraper','kaix/indeed-scraper'].includes(actor) ? 'timeout=150&' : '';
   let id;
   try {
-    const started = await request(`/acts/${actorPath}/runs?maxTotalChargeUsd=${capped}`, token,
+    const started = await request(`/acts/${actorPath}/runs?${runtimeLimit}maxTotalChargeUsd=${capped}`, token,
       { method: 'POST', body: JSON.stringify(input) }, fetcher);
     id = started?.data?.id;
     if (!/^[A-Za-z0-9]+$/.test(id ?? '')) throw new Error('Apify did not return a valid run ID.');
@@ -92,6 +96,7 @@ export async function runPaidActor(actor, input, { token, maxChargeUsd, fetcher 
       await request(`/actor-runs/${id}/abort`, token, { method: 'POST' }, fetcher).catch(() => {});
     }
     error.apifyCostUsd = reportedCost() ?? capped;
+    if (reportedCost() === null) error.apifyPending = {runId:id, items:expectedItems};
     throw error;
   } finally {
     recordActorUsage(actor, id, reportedCost(), capped);

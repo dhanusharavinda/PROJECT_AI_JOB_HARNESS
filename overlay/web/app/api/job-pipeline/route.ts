@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { careerOpsRoot } from "@/lib/career-ops";
 import { readLinkedinSettings, readApifyToken } from "@/lib/harness-linkedin-settings.mjs";
-import { readJobSourceSettings, jobSourceDefaults, validateJobSourceSettings, fantasticFields, broadPlatforms } from "@/lib/harness-job-source-settings.mjs";
+import { readJobSourceSettings, jobSourceDefaults, validateJobSourceSettings, fantasticFields, irishjobsFields, indeedFields, broadPlatforms } from "@/lib/harness-job-source-settings.mjs";
 import { atomicWrite } from "@/lib/core/safe-write";
 import { readJsonObject } from "@/lib/json-body";
 
@@ -14,7 +14,11 @@ export const dynamic = "force-dynamic";
 const headers = { "Cache-Control": "no-store" };
 const run = promisify(execFile);
 const reply = (payload: unknown, status = 200) => Response.json(payload, { status, headers });
-type SourceId = "employer" | "broad" | "linkedin" | "fantastic";
+const storedJobIds = ["employer", "broad", "fantastic", "irishjobs", "indeed"] as const;
+type StoredJobId = typeof storedJobIds[number];
+type SourceId = StoredJobId | "linkedin";
+const linkedSwitches = { linkedin: "jobsEnabled", posts: "postsEnabled", company: "companyLookupEnabled", profile: "profileLookupEnabled" } as const;
+const fieldLists = { fantasticFields, irishjobsFields, indeedFields, broadPlatforms };
 
 function readReceipt(name: string, fallback: unknown) {
   try { return JSON.parse(readFileSync(join(careerOpsRoot(), ".harness", name), "utf8")); }
@@ -42,11 +46,15 @@ function evaluationUsage() {
   return stats;
 }
 
-function meteredReceipts(result: { startedAt?: string } | null) {
+function meteredReceipts(result: { startedAt?: string; finishedAt?: string; usage?: unknown } | null) {
   const evaluations = evaluationUsage();
   const decorate = (item: { startedAt?: string } | null) => item && ({ ...item, evaluation: evaluations.get(item.startedAt) });
   const history = readReceipt("job-pipeline-history.json", []);
-  return { result: decorate(result), history: Array.isArray(history) ? history.map(decorate) : [] };
+  const rows = Array.isArray(history) ? history : [];
+  // Reconciliation updates history after Apify posts the final item charges.
+  const settled = result?.finishedAt && rows.find(row => row.startedAt === result.startedAt)?.usage;
+  const latest = settled ? { ...result, usage: settled } : result;
+  return { result: decorate(latest), history: rows.map(decorate) };
 }
 
 function configuration() {
@@ -57,28 +65,76 @@ function configuration() {
     { id: "broad", label: "Career Ops broad ATS", enabled: settings.broad.enabled, paid: false },
     { id: "linkedin", label: "LinkedIn Jobs", enabled: linkedin.jobsEnabled, paid: true },
     { id: "fantastic", label: "Fantastic.jobs career sites", enabled: settings.fantastic.enabled, paid: true },
+    { id: "irishjobs", label: "IrishJobs", enabled: settings.irishjobs.enabled, paid: true },
+    { id: "indeed", label: "Indeed Ireland", enabled: settings.indeed.enabled, paid: true },
   ];
-  return { settings, sources, linkedinEnabled: linkedin.jobsEnabled, tokenSet: Boolean(readApifyToken(careerOpsRoot())), perRunCapUsd: linkedin.perRunCapUsd };
+  const controls = { ...Object.fromEntries(sources.map(source => [source.id, source.enabled])),
+    broad: settings.broad.enabled || settings.broad.scheduled,
+    posts: linkedin.postsEnabled, company: linkedin.companyLookupEnabled, profile: linkedin.profileLookupEnabled };
+  return { settings, sources, controls, jobIntervalMinutes: linkedin.jobIntervalMinutes, postIntervalMinutes: linkedin.postIntervalMinutes,
+    profileMaxPerDay: linkedin.profileMaxPerDay, monthlyCapUsd: linkedin.monthlyCapUsd, linkedinEnabled: linkedin.jobsEnabled, tokenSet: Boolean(readApifyToken(careerOpsRoot())), perRunCapUsd: linkedin.perRunCapUsd };
 }
 
-export function GET() {
+export function GET(request: Request) {
+  if (new URL(request.url).searchParams.has("controls")) {
+    try { return reply(configuration()); }
+    catch { return reply({ error: "Review and save the job and LinkedIn settings below to restore the source switches." }, 409); }
+  }
   const { result, history } = meteredReceipts(readReceipt("job-pipeline-status.json", null));
-  try { return reply({ ...configuration(), result, history, fantasticFields, broadPlatforms }); }
+  try { return reply({ ...configuration(), result, history, ...fieldLists }); }
   catch {
     let settings;
     try { settings = readJobSourceSettings(careerOpsRoot()); } catch { /* Repair only the invalid source preferences. */ }
-    return reply({ result, history, settings: settings || jobSourceDefaults, fantasticFields, broadPlatforms, repair: !settings,
+    return reply({ result, history, settings: settings || jobSourceDefaults, ...fieldLists, repair: !settings,
       error: settings ? "Review and save LinkedIn discovery settings in Config." : "Review and save job sources in Config." });
   }
 }
 
 export async function PUT(request: Request) {
-  const settings = validateJobSourceSettings(await readJsonObject(request));
-  if (!settings) return reply({ error: "Check the result limits, earliest date and employee range. A missing-location search requires empty location lists." }, 400);
+  const body = await readJsonObject<{ section?: string; settings?: unknown; originalBroad?: { enabled: boolean; scheduled: boolean } }>(request);
+  const settings = validateJobSourceSettings(body?.section === "options" ? body.settings : body);
+  if (!settings) return reply({ error: "Check each source’s required search terms, dates, limits and filter combinations." }, 400);
+  if (body?.section === "options") {
+    // An options form can be open while the owner changes switches in another tab.
+    try {
+      const current = readJobSourceSettings(careerOpsRoot());
+      for (const id of storedJobIds) if (id !== "broad") settings[id].enabled = current[id].enabled;
+      const original = body.originalBroad;
+      const keys = ["enabled", "scheduled"] as const;
+      if (original && keys.some(key => typeof original[key] !== "boolean")) return reply({ error: "Reload Config and check the broad ATS settings." }, 400);
+      if (original && keys.some(key => settings.broad[key] !== original[key]) && keys.some(key => current.broad[key] !== original[key])) {
+        return reply({ error: "The broad ATS switch changed while you were editing. Reload Config and choose its manual and scheduled modes again." }, 409);
+      }
+      for (const key of keys) if (!original || settings.broad[key] === original[key]) settings.broad[key] = current.broad[key];
+    } catch { /* Saving a reviewed options form also repairs an unreadable file. */ }
+  }
   try {
     atomicWrite(join(careerOpsRoot(), ".harness", "job-sources.json"), JSON.stringify(settings, null, 2) + "\n");
     return reply({ settings });
   } catch { return reply({ error: "Could not write the job source settings." }, 500); }
+}
+
+export async function PATCH(request: Request) {
+  const body = await readJsonObject<{ source?: string; enabled?: boolean }>(request);
+  if (typeof body?.source !== "string" || typeof body.enabled !== "boolean") return reply({ error: "Choose a source and its on or off state." }, 400);
+  const { source, enabled } = body;
+  try {
+    const root = careerOpsRoot();
+    if (Object.hasOwn(linkedSwitches, source)) {
+      const settings = readLinkedinSettings(root);
+      settings[linkedSwitches[source as keyof typeof linkedSwitches]] = enabled;
+      atomicWrite(join(root, ".harness", "linkedin-settings.json"), JSON.stringify(settings, null, 2) + "\n");
+    } else if (storedJobIds.includes(source as StoredJobId)) {
+      const settings = readJobSourceSettings(root);
+      if (source === "broad") {
+        if (!enabled) { settings.broad.enabled = false; settings.broad.scheduled = false; }
+        else if (!settings.broad.scheduled) settings.broad.enabled = true;
+      } else settings[source as StoredJobId].enabled = enabled;
+      atomicWrite(join(root, ".harness", "job-sources.json"), JSON.stringify(settings, null, 2) + "\n");
+      if (source === "broad") return reply({ source, enabled, broad: { enabled: settings.broad.enabled, scheduled: settings.broad.scheduled } });
+    } else return reply({ error: "Choose a listed source." }, 400);
+    return reply({ source, enabled });
+  } catch { return reply({ error: "Could not save this switch. Review the saved search settings and retry." }, 500); }
 }
 
 export async function POST(request: Request) {
@@ -100,7 +156,7 @@ export async function POST(request: Request) {
   if (!selected.length) return reply({ error: "Enable a job source in Config before running the pipeline." }, 400);
   try {
     const { stdout } = await run(process.execPath, [join(root, "scripts", "run.mjs"), "job-pipeline", "--sources=" + selected.join(",")], {
-      cwd: root, env: process.env, windowsHide: true, timeout: (14 + (selected.includes("broad") ? Number(config.settings.broad.maxMinutes ?? 60) : 0)) * 60_000, maxBuffer: 1_000_000,
+      cwd: root, env: process.env, windowsHide: true, timeout: (14 + 7 * selected.filter(id => id === "irishjobs" || id === "indeed").length + (selected.includes("broad") ? Number(config.settings.broad.maxMinutes ?? 60) : 0)) * 60_000, maxBuffer: 1_000_000,
     });
     const result = JSON.parse(stdout);
     return reply(meteredReceipts(result), result.busy ? 409 : 200);

@@ -112,7 +112,7 @@ async function main() {
     }
     if (command === 'job-pipeline') {
       const { makeCareerOps } = await import('../src/career-ops.mjs');
-      if (argument && !argument.startsWith('--sources=')) throw new Error('Use --sources=employer,broad,linkedin,fantastic to choose job sources.');
+      if (argument && !argument.startsWith('--sources=')) throw new Error('Use --sources with a comma-separated selection of employer, broad, linkedin, fantastic, irishjobs and indeed.');
       const sources = argument?.slice('--sources='.length).split(',');
       console.log(JSON.stringify(await runJobPipeline({ config, state, careerOps: makeCareerOps(config), sources })));
       return;
@@ -170,6 +170,8 @@ async function main() {
         lastGmailAttempt: timestamp('last_gmail_attempt'),
         lastEventbriteAttempt: timestamp('last_eventbrite_attempt'),
         lastLinkedinJobsAttempt: timestamp('last_linkedin_jobs_attempt'),
+        lastIrishJobsAttempt: timestamp('last_irishjobs_attempt'),
+        lastIndeedAttempt: timestamp('last_indeed_attempt'),
         lastLinkedinPostsAttempt: timestamp('last_linkedin_posts_attempt'),
         apifyBudget: state.apifyBudget(),
         counts: state.count(),

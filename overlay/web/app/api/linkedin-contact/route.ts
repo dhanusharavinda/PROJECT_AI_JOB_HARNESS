@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { careerOpsRoot } from "@/lib/career-ops";
-import { readApifyToken } from "@/lib/harness-linkedin-settings.mjs";
+import { readApifyToken, readLinkedinSettings } from "@/lib/harness-linkedin-settings.mjs";
 import { readJsonObject } from "@/lib/json-body";
 import { canonicalJobKey } from "@/lib/core/url-key.mjs";
 
@@ -44,7 +44,9 @@ export function GET(request: Request) {
     if (!context) return Response.json({ error: "Open an evaluated job report." }, { status: 404, headers });
     const detail = savedForUrl("linkedin-job-details.json", context.url, context.sourceUrl);
     const source = typeof detail?.sourceUrl === "string" ? detail.sourceUrl : context.sourceUrl;
-    return Response.json({ context, detail, contact: savedForUrl("linkedin-contacts.json", context.url, source),
+    const settings = readLinkedinSettings(careerOpsRoot());
+    return Response.json({ context, detail, companyLookupEnabled: settings.companyLookupEnabled,
+      profileLookupEnabled: settings.profileLookupEnabled, contact: savedForUrl("linkedin-contacts.json", context.url, source),
       company: savedForUrl("linkedin-companies.json", context.url, source),
       tokenSet: Boolean(readApifyToken(careerOpsRoot())) }, { headers });
   } catch { return Response.json({ error: "Could not load job research." }, { status: 500, headers }); }
@@ -60,7 +62,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "Choose a valid evaluated job and research action." }, { status: 400, headers });
   }
   const root = process.env.CAREER_OPS_HARNESS_ROOT;
-  if (!root || !readApifyToken(careerOpsRoot())) return Response.json({ error: "Save an Apify token in Config first." }, { status: 400, headers });
+  if (!root) return Response.json({ error: "Start Career Ops through the harness and retry." }, { status: 503, headers });
   try {
     const detail = savedForUrl("linkedin-job-details.json", context.url, context.sourceUrl);
     const lookupUrl = typeof detail?.jobUrl === "string" ? detail.jobUrl : context.sourceUrl ?? context.url;
@@ -70,7 +72,7 @@ export async function POST(request: Request) {
     return Response.json(JSON.parse(stdout), { headers });
   } catch (error) {
     const reason = String((error as { stderr?: string })?.stderr ?? "");
-    const safe = reason.match(/(?:No job poster profile was captured|No matching (?:company details|poster profile) (?:were|was) returned|Today’s profile lookup limit is reached|Apify monthly cap reached|The worker is busy)[^.\r\n]*\.?/)?.[0];
+    const safe = reason.match(/(?:Company lookups are off in Config|Poster profile lookups are off in Config|Save an Apify token in Config first|No job poster profile was captured|No matching (?:company details|poster profile) (?:were|was) returned|Today’s profile lookup limit is reached|Apify monthly cap reached|The worker is busy)[^.\r\n]*\.?/)?.[0];
     return Response.json({ error: safe ?? "Lookup did not finish. Check the Apify token, limits and worker status." }, { status: 502, headers });
   }
 }

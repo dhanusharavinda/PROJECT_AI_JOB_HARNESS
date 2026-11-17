@@ -69,6 +69,8 @@ export const linkedinDefaults = {
   postAiProvider: 'codex',
   postAiModel: '',
   postKeywordPrefilter: false,
+  companyLookupEnabled: true,
+  profileLookupEnabled: true,
   profileMaxPerDay: 3,
   perRunCapUsd: 0.10,
   monthlyCapUsd: 5,
@@ -91,7 +93,7 @@ function linkedinUrls(value, segment) {
 
 export function validateLinkedinSettings(input) {
   const value = Object.fromEntries(Object.keys(linkedinDefaults).map(key => [key, input?.[key]]));
-  if (!['jobsEnabled', 'postsEnabled', 'jobUnder10Applicants', 'jobSplitIreland', 'jobAutoConvertToAiSearch', 'jobScrapeCompany', 'postAiEnabled', 'postKeywordPrefilter', 'postLocationKeywordFilter', 'postSearchByLocation'].every(key => typeof value[key] === 'boolean')
+  if (!['jobsEnabled', 'postsEnabled', 'companyLookupEnabled', 'profileLookupEnabled', 'jobUnder10Applicants', 'jobSplitIreland', 'jobAutoConvertToAiSearch', 'jobScrapeCompany', 'postAiEnabled', 'postKeywordPrefilter', 'postLocationKeywordFilter', 'postSearchByLocation'].every(key => typeof value[key] === 'boolean')
     || typeof value.jobKeywords !== 'string' || !value.jobKeywords.trim() || value.jobKeywords.length > 500
     || typeof value.jobLocation !== 'string' || !value.jobLocation.trim() || value.jobLocation.length > 120
     || typeof value.jobGeoId !== 'string' || !/^\d{0,30}$/.test(value.jobGeoId)

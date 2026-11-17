@@ -45,6 +45,43 @@ export const fantasticFields = [
 
 export const broadPlatforms = ['greenhouse', 'lever', 'ashby', 'workday', 'icims', 'bamboohr', 'paylocity', 'join', 'workable'];
 const experienceChoices = ['internship', 'entry', 'associate', 'mid', 'senior', 'director', 'executive'];
+const irelandCounties = 'dublin cork galway limerick waterford kilkenny wexford wicklow kildare meath louth kerry clare tipperary mayo sligo donegal cavan monaghan roscommon leitrim longford westmeath offaly laois carlow'.split(' ');
+const searchFilters = 'Search filters';
+const boardOutput = 'Scraper output';
+
+export const irishjobsFields = [
+  { key: 'query', label: 'Search keywords (or supply IrishJobs URLs)', type: 'text', max: 500 },
+  { key: 'location', label: 'Town or region (blank for nationwide)', type: 'text', max: 250 },
+  { key: 'maxResults', label: 'Jobs per run', type: 'integer', min: 1, max: 5000, required: true },
+  { key: 'age', label: 'Posted within days', type: 'number-enum', choices: [1, 3, 7, 14] },
+  { key: 'county', label: 'County (overrides town or region)', type: 'enum', choices: irelandCounties, group: searchFilters },
+  { key: 'radius', label: 'Radius around town in km', type: 'enum', choices: ['5', '10', '20', '30', '40', '50', '75', '100', '150', '200'], group: searchFilters },
+  { key: 'sort', label: 'Sort results', type: 'enum', choices: ['date', 'relevance', 'salary_low', 'salary_high'], group: searchFilters },
+  { key: 'remote', label: 'Work from home only', type: 'boolean', group: searchFilters },
+  { key: 'minSalary', label: 'Minimum annual salary in EUR', type: 'integer', min: 0, group: searchFilters },
+  { key: 'contractType', label: 'Contract type', type: 'enum', choices: ['PART_TIME', 'CONTRACT', 'TEMPORARY'], group: searchFilters },
+  { key: 'excludeSponsored', label: 'Exclude sponsored jobs', type: 'boolean', group: searchFilters },
+  { key: 'startUrls', label: 'IrishJobs search or vacancy URLs (override keywords and location)', type: 'list', group: searchFilters },
+  { key: 'mode', label: 'Scraping mode', type: 'enum', choices: ['auto', 'lightweight', 'full'], group: boardOutput },
+  { key: 'includeDetails', label: 'Fetch full job descriptions', type: 'boolean', group: boardOutput },
+  { key: 'descriptionFormat', label: 'Description format', type: 'enum', choices: ['text', 'html', 'markdown', 'all'], group: boardOutput },
+  { key: 'maxPages', label: 'Pages per search (actor may raise this to reach the job limit)', type: 'integer', min: 1, max: 100, group: boardOutput },
+  { key: 'incrementalMode', label: 'Only return new or changed jobs across runs', type: 'boolean', group: boardOutput },
+  { key: 'skipReposts', label: 'Skip detected reposts in incremental mode', type: 'boolean', group: boardOutput },
+];
+
+export const indeedFields = [
+  { key: 'keyword', label: 'Search keywords or Indeed title expression', type: 'text', max: 500 },
+  { key: 'location', label: 'Town or region (blank for nationwide)', type: 'text', max: 250 },
+  { key: 'maxItems', label: 'Jobs per run', type: 'integer', min: 1, max: 5000, required: true },
+  { key: 'fromDays', label: 'Posted within days', type: 'enum', choices: ['1', '3', '7', '14'] },
+  { key: 'searchMode', label: 'Job detail level', type: 'enum', choices: ['basic', 'detailed', 'rich'], group: boardOutput },
+  { key: 'sort', label: 'Sort results', type: 'enum', choices: ['date', 'relevance'], group: searchFilters },
+  { key: 'radius', label: 'Search radius', type: 'text', max: 4, group: searchFilters },
+  { key: 'radiusUnit', label: 'Radius unit', type: 'enum', choices: ['km', 'miles'], group: searchFilters },
+  { key: 'jobType', label: 'Job type (use rich mode with a date filter)', type: 'enum', choices: ['fulltime', 'parttime', 'contract', 'temporary', 'internship'], group: searchFilters },
+  { key: 'remote', label: 'Work arrangement (use rich mode with a date filter)', type: 'enum', choices: ['remote', 'hybrid'], group: searchFilters },
+];
 
 export const jobSourceDefaults = {
   mode: 'all',
@@ -55,12 +92,73 @@ export const jobSourceDefaults = {
     limit: 20, timeRange: '24h', titleSearch: ['AI engineer', 'machine learning engineer', 'data engineer', 'LLM engineer'],
     locationSearch: ['Ireland'], aiExperienceLevelFilter: ['0-2', '2-5'], descriptionType: 'text', includeCompanyDetails: false,
   } },
+  irishjobs: { enabled: false, scheduled: false, intervalMinutes: 360, experienceLevels: ['internship', 'entry', 'associate', 'mid'], input: {
+    query: 'machine learning', maxResults: 20, age: 7, sort: 'date', mode: 'auto',
+    includeDetails: true, descriptionFormat: 'text', incrementalMode: true, skipReposts: false,
+  } },
+  indeed: { enabled: false, scheduled: false, intervalMinutes: 360, experienceLevels: ['internship', 'entry', 'associate', 'mid'], input: {
+    keyword: 'title:("machine learning" or "AI engineer" or "artificial intelligence" or "data scientist" or "LLM engineer")',
+    maxItems: 20, fromDays: '7', sort: 'date', radiusUnit: 'km', searchMode: 'detailed',
+  } },
 };
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const inRange = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
 const shortList = value => Array.isArray(value) && value.length <= 100 && value.every(item =>
   typeof item === 'string' && item.trim() && item.length <= 250 && !/[\p{Cc}\p{Cf}]/u.test(item));
+
+function validIrishStartUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && ['irishjobs.ie', 'www.irishjobs.ie'].includes(url.hostname)
+      && !url.username && !url.password && !url.port && /^\/jobs?(?:\/|$)/i.test(url.pathname);
+  } catch { return false; }
+}
+
+export function validateBoardSource(source, value) {
+  const fields = source === 'irishjobs' ? irishjobsFields : source === 'indeed' ? indeedFields : null;
+  if (!fields || !isObject(value) || Object.keys(value).some(key => !['enabled', 'scheduled', 'intervalMinutes', 'experienceLevels', 'input'].includes(key))
+    || typeof value.enabled !== 'boolean' || typeof value.scheduled !== 'boolean' || !inRange(value.intervalMinutes, 30, 1440)
+    || !isObject(value.input) || !shortList(value.experienceLevels)
+    || value.experienceLevels.some(level => !experienceChoices.includes(level))) return null;
+  const input = {};
+  for (const [key, entry] of Object.entries(value.input)) {
+    const field = fields.find(item => item.key === key);
+    if (!field) return null;
+    switch (field.type) {
+      case 'text':
+        if (typeof entry !== 'string' || !entry.trim() || entry.length > field.max || /[\p{Cc}\p{Cf}]/u.test(entry)) return null;
+        input[key] = entry.trim();
+        break;
+      case 'integer':
+        if (!inRange(entry, field.min, field.max)) return null;
+        input[key] = entry;
+        break;
+      case 'enum': case 'number-enum':
+        if (!field.choices.includes(entry)) return null;
+        input[key] = entry;
+        break;
+      case 'boolean':
+        if (typeof entry !== 'boolean') return null;
+        input[key] = entry;
+        break;
+      case 'list':
+        if (!Array.isArray(entry) || entry.length > 20 || entry.some(url => typeof url !== 'string'
+          || url.length > 2048 || /[\p{Cc}\p{Cf}]/u.test(url) || !validIrishStartUrl(url))) return null;
+        input[key] = [...new Set(entry)];
+        break;
+    }
+  }
+  if (fields.some(field => field.required && !Object.hasOwn(input, field.key))) return null;
+  if (source === 'irishjobs' && !input.startUrls?.length && (!input.query || input.radius && !input.location && !input.county)) return null;
+  if (source === 'indeed') {
+    if (!input.keyword && !input.location) return null;
+    if (input.radius && (!/^\d{1,4}$/.test(input.radius) || !input.location)) return null;
+    if (input.searchMode !== 'rich' && input.fromDays && (input.remote || input.jobType)) return null;
+  }
+  return { enabled: value.enabled, scheduled: value.scheduled, intervalMinutes: value.intervalMinutes,
+    experienceLevels: [...new Set(value.experienceLevels)], input };
+}
 
 function validDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\d)?$/.test(value)) return false;
@@ -100,8 +198,11 @@ export function validateJobSourceSettings(value) {
   }
   if (input.hasNoLocation && (input.locationSearch?.length || input.locationExclusionSearch?.length)) return null;
   if (input.liOrganizationEmployeesGte > input.liOrganizationEmployeesLte) return null;
+  const irishjobs = validateBoardSource('irishjobs', Object.hasOwn(value, 'irishjobs') ? value.irishjobs : jobSourceDefaults.irishjobs);
+  const indeed = validateBoardSource('indeed', Object.hasOwn(value, 'indeed') ? value.indeed : jobSourceDefaults.indeed);
+  if (!irishjobs || !indeed) return null;
   return { mode: value.mode, broad: Object.fromEntries(Object.keys(jobSourceDefaults.broad).map(key => [key, broad[key]])), employer: { enabled: value.employer.enabled, limit: value.employer.limit, experienceLevels: [...new Set(experienceLevels)] },
-    fantastic: { enabled: value.fantastic.enabled, input: { ...input } } };
+    fantastic: { enabled: value.fantastic.enabled, input: { ...input } }, irishjobs, indeed };
 }
 
 export function readJobSourceSettings(dataRoot) {

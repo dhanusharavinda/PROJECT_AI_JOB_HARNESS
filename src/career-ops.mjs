@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { jobIdentity, evaluationLockName } from './job-identity.mjs';
+import { boardVacancyKey, jobIdentity, evaluationLockName } from './job-identity.mjs';
 import { readFile, mkdir, mkdtemp, writeFile, stat, realpath, rename, rm, open } from 'node:fs/promises';
 import { join, basename, relative, sep, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,6 +14,13 @@ const IRELAND = /\b(?:republic of ireland|ireland|dublin|cork|galway|limerick|wa
 const NORTHERN_IRELAND = /\b(?:northern ireland|belfast)\b/gi;
 const HARD_LOCATION_RISK = /\b(?:suspicious|research first)\b/i;
 const JD_SIGNAL = /\b(?:responsibilities|requirements|qualifications|what you(?:'ll| will) do|what you bring|experience (?:with|in))\b/i;
+
+function boardPosting(job) {
+  const domain = job.source === 'indeed' ? 'indeed.com:' : job.source === 'irishjobs' ? 'irishjobs.ie:' : null;
+  const boardKey = boardVacancyKey(job.sourceUrl);
+  return domain && boardKey?.startsWith(domain) && (boardVacancyKey(job.url) === boardKey
+    || [job.applyUrl, job.capturedForUrl].some(url => url && jobIdentity(job.url) === jobIdentity(url)));
+}
 
 function run(executable, args, { cwd, env, timeout, input = '', signal }) {
   return new Promise((resolveChild, reject) => {
@@ -353,6 +360,7 @@ export function makeCareerOps(config, execute = run) {
     if (freshDescription && job.source === 'apify-linkedin-job' && /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+$/.test(job.url)) {
       return { jd: job.jd };
     }
+    if (freshDescription && boardPosting(job) && boardVacancyKey(job.url)) return { jd: job.jd, captured: true };
     const first = await script('fetch-jd.mjs', [job.url], { timeout: 35_000 });
     if (first.code === 3) return { status: 'skip', reason: 'The employer’s posting is closed.' };
     if (first.code !== 0 && first.code !== 1) throw new Error('Career Ops could not fetch the job description.');
@@ -369,6 +377,7 @@ export function makeCareerOps(config, execute = run) {
         // readable text. Use only a fresh capture from the exact vacancy.
         if (freshDescription && job.source === 'fantastic-jobs' && job.sourceUrl
           && helpers.canonicalJobKey(job.sourceUrl) === helpers.canonicalJobKey(job.url)) return { jd: job.jd };
+        if (freshDescription && boardPosting(job)) return { jd: job.jd, captured: true };
         if (!detail || ['navigation_error', 'no_playwright'].includes(detail.code)) throw new Error('Career Ops could not read this job description. Check network access and Playwright Chromium.');
         return { status: 'review', reason: 'The public job description could not be read. Open the posting to review it.' };
       }
@@ -394,7 +403,7 @@ export function makeCareerOps(config, execute = run) {
   async function resolveEmployer(job, helpers) {
     const original = postingUrl(job.url);
     if (!original) return { status: 'review', reason: 'The posting URL is invalid.' };
-    if (job.source === 'apify-linkedin-job' && job.jd) return { job,
+    if ((job.source === 'apify-linkedin-job' && job.jd) || boardPosting(job)) return { job,
       originalUrl: job.sourceUrl && job.sourceUrl !== job.url ? job.sourceUrl : undefined };
     if (!helpers.isAggregatorUrl(job.url)) return { job };
     if (!helpers.linkedInJobId(original)) {
@@ -782,7 +791,8 @@ export function makeCareerOps(config, execute = run) {
           kind: 'evaluate',
           input: job.url,
           prefetchedJd: jd,
-          evaluationInstructions: selectedInstructions + '\nUse an ASCII hyphen in the title and punctuation instead of em dashes. The requested posting URL is the exact URL value for the report header.',
+          evaluationInstructions: selectedInstructions + '\nUse an ASCII hyphen in the title and punctuation instead of em dashes. The requested posting URL is the exact URL value for the report header.'
+            + (posting.captured ? '\nThe supplied description is a recent job-board capture for this vacancy. Current availability remains unverified.' : ''),
         });
         const text = await model(attachInputs(prompt, files), scratch, 'evaluation', undefined, usage);
         const envelope = helpers.parseReportEnvelope(text);

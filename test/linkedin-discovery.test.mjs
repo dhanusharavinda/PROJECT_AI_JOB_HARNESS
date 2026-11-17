@@ -120,6 +120,12 @@ test('Apify token saves privately, and company research runs only when requested
     await assert.rejects(researchLinkedinJob({ config, state, jobUrl: 'https://example.ai/jobs/other',
       companyName: 'Other Company', kind: 'company', runActor: async () => ({ items: [{ error: 'Not found' }], costUsd: 0.01 }) }),
     /No matching company details/);
+    writeLinkedinSettings(dir, { ...linkedinDefaults, companyLookupEnabled: false, profileLookupEnabled: false });
+    for (const [kind, message] of [['company', /Company lookups are off/], ['poster', /Poster profile lookups are off/]]) {
+      await assert.rejects(researchLinkedinJob({ config, state, jobUrl: 'https://example.ai/jobs/fresh', kind, runActor }), message);
+      assert.equal((await researchLinkedinJob({ config, state, jobUrl: url, kind, runActor })).cached, true);
+    }
+    assert.equal(calls.length, 2);
   } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

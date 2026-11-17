@@ -35,6 +35,24 @@ export function jobIdentity(value) {
   return /^\d+$/.test(greenhouseId ?? '') ? `greenhouse:${greenhouseId}` : canonical;
 }
 
+// Board listing IDs survive a title change or a different regional host.
+// Keep existing SQLite primary keys and their original, navigable URLs.
+export function boardVacancyKey(value) {
+  if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return null;
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (url.username || url.password || url.port) return null;
+  if (/(^|\.)indeed\.com$/i.test(url.hostname)) {
+    const id = url.searchParams.get('jk') || url.searchParams.get('vjk');
+    return /^[\da-f]{16}$/i.test(id || '') ? 'indeed.com:' + id.toLowerCase() : null;
+  }
+  if (/(^|\.)irishjobs\.ie$/i.test(url.hostname)) {
+    const id = url.pathname.match(/^\/job\/(?:[^/]+\/)*(?:[^/]*-job|job)?(\d+)\/?$/i)?.[1];
+    return id ? 'irishjobs.ie:' + id : null;
+  }
+  return null;
+}
+
 export function evaluationLockName(url) {
   const id = jobIdentity(url);
   if (!id) throw new Error("Choose a valid job URL.");

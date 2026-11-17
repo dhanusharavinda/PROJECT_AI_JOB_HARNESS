@@ -8,24 +8,30 @@ import { withPipelineUsage, appendPipelineHistory, refreshPipelineCharges } from
 import { readSettledActorCost } from './apify-client.mjs';
 import { admitJobCandidates } from './job-admission.mjs';
 import { collectFantasticJobs, normalizeFantasticJob } from './fantastic-jobs.mjs';
+import { collectBoardJobs, normalizeBoardJob } from './board-scrapers.mjs';
 
 const clean = value => String(value ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replaceAll('\u2014', ',').slice(0, 300);
-const ids = ['employer', 'broad', 'linkedin', 'fantastic'];
+const boardIds = ['irishjobs', 'indeed'];
+const ids = ['employer', 'broad', 'linkedin', 'fantastic', ...boardIds];
+const paidIds = ['linkedin', 'fantastic', ...boardIds];
+const boardLimit = (id, settings) => id === 'irishjobs' ? settings.input.maxResults : settings.input.maxItems;
 
 export function runJobPipeline(options) {
   return withPipelineUsage(meter => runPipeline({ ...options, meter }));
 }
 
 async function runPipeline({ config, state, careerOps, meter, now = Date.now, scanLinkedin = scanLinkedinSources,
-  collectFantastic = collectFantasticJobs, sources, lockHeld = false, scheduled = false, employerStatus = 'queued', broadStatus = 'queued', replay }) {
+  collectFantastic = collectFantasticJobs, collectBoard = collectBoardJobs, sources, lockHeld = false, scheduled = false,
+  employerStatus = 'queued', broadStatus = 'queued', replay }) {
   const settings = readJobSourceSettings(config.dataRoot);
   const linkedin = readLinkedinSettings(config.dataRoot);
   const enabled = { employer: settings.employer.enabled, broad: scheduled ? settings.broad?.scheduled === true : settings.broad?.enabled === true,
     linkedin: linkedin.jobsEnabled, fantastic: settings.fantastic.enabled };
+  for (const id of boardIds) enabled[id] = settings[id].enabled && (!scheduled || settings[id].scheduled);
   if (sources && (!Array.isArray(sources) || !sources.length || sources.some(id => !ids.includes(id)))) {
     throw new Error('Choose one or more valid job sources.');
   }
-  if (!scheduled && settings.mode === 'pick' && !sources) throw new Error('Choose job sources before running the pipeline.');
+  if (!scheduled && !replay && settings.mode === 'pick' && !sources) throw new Error('Choose job sources before running the pipeline.');
   const chosen = sources ?? ids;
   const details = Object.fromEntries(ids.map(id => [id, { status: 'pending', added: 0, warnings: [] }]));
   const receipt = { operation: replay ? 'job-pipeline-replay' : 'job-pipeline', ...(replay ? { label: 'Rechecked saved Apify results' } : {}),
@@ -47,19 +53,28 @@ async function runPipeline({ config, state, careerOps, meter, now = Date.now, sc
       const detail = details[id];
       if (replay) {
         const saved = replay[id];
-        if (!saved) { detail.status = 'skipped'; continue; }
-        if (!['linkedin', 'fantastic'].includes(id) || !Array.isArray(saved.items)) throw new Error('Choose a saved job dataset to recheck.');
-        const batch = id === 'linkedin' ? await linkedinJobBatch(config, saved.items, linkedin.jobLimit, saved.capturedAt)
-          : { id, jobs: saved.items.map(item => normalizeFantasticJob(item, saved.capturedAt)).filter(Boolean), limit: settings.fantastic.input.limit };
+        if (!saved || !chosen.includes(id)) { detail.status = 'skipped'; continue; }
+        if (!paidIds.includes(id) || !Array.isArray(saved.items)) throw new Error('Choose a saved job dataset to recheck.');
+        let batch;
+        if (id === 'linkedin') batch = await linkedinJobBatch(config, saved.items, linkedin.jobLimit, saved.capturedAt);
+        else if (id === 'fantastic') {
+          batch = { id, jobs: saved.items.map(item => normalizeFantasticJob(item, saved.capturedAt)).filter(Boolean), limit: settings.fantastic.input.limit };
+        } else {
+          if (!Number.isFinite(Date.parse(saved.capturedAt))) throw new Error('Saved job board results need their original capture time.');
+          batch = { id, jobs: saved.items.map(item => normalizeBoardJob(id, item, saved.capturedAt)).filter(Boolean), limit: boardLimit(id, settings[id]) };
+        }
         batches.push(batch);
         Object.assign(detail, { status: 'collected', fetched: saved.items.length, captured: batch.jobs.length,
           invalid: saved.items.length - batch.jobs.length, savedRunId: saved.runId });
       } else if (!enabled[id]) {
-        detail.status = 'disabled'; detail.reason = 'Enable this job source in Config to include it.';
+        detail.status = 'disabled';
+        detail.reason = scheduled && boardIds.includes(id) && settings[id].enabled
+          ? 'Enable scheduled scans for this source in Config to include it.' : 'Enable this job source in Config to include it.';
       } else if (!chosen.includes(id)) {
         detail.status = 'skipped'; detail.reason = 'This source was not selected for this run.';
-      } else if (['linkedin', 'fantastic'].includes(id) && !readApifyToken(config.dataRoot)) {
+      } else if (paidIds.includes(id) && !readApifyToken(config.dataRoot)) {
         detail.status = 'blocked'; detail.reason = 'Save an Apify token in Config to search this source.';
+        if (boardIds.includes(id)) state.set('last_' + id + '_attempt', now());
       } else {
         detail.status = 'running';
         await persist();
@@ -81,11 +96,18 @@ async function runPipeline({ config, state, careerOps, meter, now = Date.now, sc
               detail.fetched = batch.fetched; detail.invalid = batch.invalid;
             } });
             detail.warnings = result.warnings.map(clean);
-          } else {
+          } else if (id === 'fantastic') {
             state.set('last_fantastic_attempt', now());
             const result = await collectFantastic({ state, settings: linkedin, token: readApifyToken(config.dataRoot), input: settings.fantastic.input, now });
             batches.push({ id, jobs: result.jobs, limit: settings.fantastic.input.limit });
             Object.assign(detail, { fetched: result.fetched, invalid: result.invalid, captured: result.jobs.length });
+          } else {
+            state.set('last_' + id + '_attempt', now());
+            const result = await collectBoard({ source: id, options: settings[id], state, settings: linkedin, token: readApifyToken(config.dataRoot), now });
+            const limit = boardLimit(id, settings[id]);
+            batches.push({ id, jobs: result.jobs, limit });
+            Object.assign(detail, { fetched: result.fetched, invalid: result.invalid, captured: result.jobs.length,
+              resultLimitReached: result.fetched >= limit, warnings: (result.warnings ?? []).map(clean) });
           }
           detail.status = detail.warnings.length ? (batches.some(batch => batch.id === id) ? 'partial' : 'failed') : 'collected';
         } catch (error) {

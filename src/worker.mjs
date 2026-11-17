@@ -29,7 +29,7 @@ async function checkPdf(pdf, dataRoot) {
   if (!(await stat(pdf)).isFile()) throw new Error('Career Ops PDF is missing');
 }
 
-export async function runTick({ config, state, careerOps, telegram, gmail, scanOnly = false, scheduled = false, now = Date.now }) {
+export async function runTick({ config, state, careerOps, telegram, gmail, scanOnly = false, scheduled = false, now = Date.now, collectBoard }) {
   const summary = { discovered: 0, baseline: 0, linkedinJobs: 0, hiringPosts: 0, prepared: 0, delivered: 0, review: 0, skipped: 0, problems: [], warnings: [] };
   if (!state.acquire('tick')) return { ...summary, busy: true };
   const record = (job, status) => {
@@ -37,7 +37,7 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
     summary[status === 'baseline' ? 'baseline' : 'discovered'] += added;
   };
   const scan = async sources => {
-    const result = await runJobPipeline({ config, state, careerOps, now, sources, lockHeld: true, scheduled: true,
+    const result = await runJobPipeline({ config, state, careerOps, now, sources, collectBoard, lockHeld: true, scheduled: true,
       employerStatus: state.get('fast_baseline') ? 'queued' : 'baseline', broadStatus: state.get('broad_baseline') ? 'queued' : 'baseline' });
     for (const [id, key] of [['employer', 'fast_baseline'], ['broad', 'broad_baseline']]) {
       if (!sources.includes(id)) continue;
@@ -45,9 +45,13 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
       if (result[id].status === 'complete' || (id === 'broad' && result[id].added)) state.set(key, now());
     }
     summary.linkedinJobs += result.linkedin.added;
-    summary.discovered += result.linkedin.added + result.fantastic.added;
+    for (const id of ['linkedin', 'fantastic', 'irishjobs', 'indeed']) {
+      summary.discovered += result[id].added;
+      summary.problems.push(...result[id].warnings);
+      if (result[id].status === 'blocked') summary.warnings.push(id + ': ' + result[id].reason);
+    }
     summary.warnings.push(...result.broad.warnings);
-    summary.problems.push(...result.employer.warnings, ...result.linkedin.warnings, ...result.fantastic.warnings);
+    summary.problems.push(...result.employer.warnings);
   };
   const fail = (row, error, status) => {
     const attempts = row.attempts + 1;
@@ -118,6 +122,10 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
     if (sourceSettings.broad?.scheduled && due('last_broad_attempt', sourceSettings.broad.intervalMinutes ?? config.broadEveryMinutes)) sources.push('broad');
     if (!scanOnly && linkedinSettings.jobsEnabled && due('last_linkedin_jobs_attempt', linkedinSettings.jobIntervalMinutes)) sources.push('linkedin');
     if (!scanOnly && sourceSettings.fantastic.enabled && due('last_fantastic_attempt', cadence)) sources.push('fantastic');
+    for (const id of ['irishjobs', 'indeed']) {
+      const board = sourceSettings[id];
+      if (!scanOnly && board.enabled && board.scheduled && due('last_' + id + '_attempt', board.intervalMinutes)) sources.push(id);
+    }
     if (sources.length) {
       try { await scan(sources); } catch (error) { summary.problems.push(oneLine(error.message)); }
     }

@@ -125,7 +125,7 @@ export async function paid(state, settings, token, actor, input, runActor) {
     state.settleApify(allowance, result.costUsd, result.provisional ? {runId:result.runId, items:result.items.length} : null);
     return result.items;
   } catch (error) {
-    state.settleApify(allowance, error.apifyCostUsd ?? settings.perRunCapUsd);
+    state.settleApify(allowance, error.apifyCostUsd ?? settings.perRunCapUsd, error.apifyPending);
     throw error;
   }
 }
@@ -306,12 +306,13 @@ export async function researchLinkedinJob({ config, state, jobUrl, companyName, 
   if (!url || !['company', 'poster'].includes(kind)) throw new Error('Choose a valid job and research action.');
   const settings = readLinkedinSettings(config.dataRoot);
   const token = readApifyToken(config.dataRoot);
-  if (!token) throw new Error('Save an Apify token in Config first.');
   const detail = savedForUrl(await readLinkedinJobDetails(config.dataRoot), url) ?? {};
   if (kind === 'company') {
     const companies = await readLinkedinCompanies(config.dataRoot);
     const cached = savedForUrl(companies, url) ?? savedForUrl(companies, detail.sourceUrl);
     if (cached) return { company: cached, cached: true };
+    if (!settings.companyLookupEnabled) throw new Error('Company lookups are off in Config.');
+    if (!token) throw new Error('Save an Apify token in Config first.');
     const name = clean(detail.company || companyName, 150);
     if (!companyUrl(detail.companyLinkedinUrl) && !name) throw new Error('This report has no company name to research.');
     const items = await paid(state, settings, token, 'harvestapi/linkedin-company',
@@ -331,6 +332,8 @@ export async function researchLinkedinJob({ config, state, jobUrl, companyName, 
   const contacts = await readLinkedinContacts(config.dataRoot);
   const cached = savedForUrl(contacts, url) ?? savedForUrl(contacts, detail.sourceUrl);
   if (cached) return { contact: cached, cached: true };
+  if (!settings.profileLookupEnabled) throw new Error('Poster profile lookups are off in Config.');
+  if (!token) throw new Error('Save an Apify token in Config first.');
   const poster = profileUrl(detail.posterProfileUrl);
   if (!poster) throw new Error('No job poster profile was captured for this role.');
   const day = new Date(now()).toISOString().slice(0, 10);

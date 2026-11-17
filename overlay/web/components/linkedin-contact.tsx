@@ -8,7 +8,7 @@ type Company = { name: string; linkedinUrl: string | null; website: string | nul
   description: string; employeeCount: number | null; industries: string[]; checkedAt: string };
 type Detail = { posterProfileUrl: string | null; posterName: string; companyLinkedinUrl: string | null };
 type Research = { context: { company: string }; detail: Detail | null; contact: Contact | null;
-  company: Company | null; tokenSet: boolean };
+  company: Company | null; tokenSet: boolean; companyLookupEnabled: boolean; profileLookupEnabled: boolean };
 
 const linkClass = "font-medium text-brand-text underline-offset-2 hover:underline";
 const buttonClass = "rounded-full border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40 hover:text-brand-text disabled:opacity-50 max-sm:min-h-[44px]";
@@ -55,12 +55,13 @@ export function LinkedinContact({ report }: { report: string }) {
         {data.company.website && <a className={linkClass} href={data.company.website} target="_blank" rel="noopener noreferrer">Company website</a>}
         {data.company.linkedinUrl && <a className={linkClass} href={data.company.linkedinUrl} target="_blank" rel="noopener noreferrer">LinkedIn company page</a>}
       </span>
-    </span> : <button type="button" className={buttonClass} disabled={Boolean(busy) || !data.tokenSet} onClick={() => void research("company")}>{busy === "company" ? "Researching…" : "Research company with Apify"}</button>}
+    </span> : <button type="button" className={buttonClass} disabled={Boolean(busy) || !data.tokenSet || !data.companyLookupEnabled} onClick={() => void research("company")}>{busy === "company" ? "Researching…" : "Research company with Apify"}</button>}
     {data.contact ? <span className="flex flex-wrap gap-2 text-xs text-foreground">
       <span>Job poster: <a className={linkClass} href={data.contact.profileUrl} target="_blank" rel="noopener noreferrer">{data.contact.name || "View profile"}</a></span>
       {data.contact.email ? <a className={linkClass} href={`mailto:${data.contact.email}`}>{data.contact.email}</a> : <span className="text-muted">Email not found</span>}
-    </span> : data.detail?.posterProfileUrl ? <button type="button" className={buttonClass} disabled={Boolean(busy) || !data.tokenSet} onClick={() => void research("poster")}>{busy === "poster" ? "Looking up…" : `Find ${data.detail.posterName || "job poster"} email with Apify`}</button>
+    </span> : data.detail?.posterProfileUrl ? <button type="button" className={buttonClass} disabled={Boolean(busy) || !data.tokenSet || !data.profileLookupEnabled} onClick={() => void research("poster")}>{busy === "poster" ? "Looking up…" : `Find ${data.detail.posterName || "job poster"} email with Apify`}</button>
       : <span className="text-xs text-muted">This job source did not provide a poster profile.</span>}
+    {((!data.company && !data.companyLookupEnabled) || (!data.contact && data.detail?.posterProfileUrl && !data.profileLookupEnabled)) && <Link href="/config#lookup-controls" className={linkClass}>Manage disabled research lookups</Link>}
     {!data.tokenSet && <span className="text-xs text-muted">Add your Apify token in <Link href="/config#linkedin-settings" className={linkClass}>Config</Link> to enable research.</span>}
     {note && <span role="status" className="text-xs text-muted">{note}</span>}
     {error && <span role="alert" className="text-xs text-red-700 dark:text-rose-300">{error}</span>}

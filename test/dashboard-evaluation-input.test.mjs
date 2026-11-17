@@ -27,7 +27,7 @@ test('Codex receives candidate sources and only the requested instructions', t =
   const focused = evaluationPromptWithSources({ ...input, focused: true, captured: true });
   assert.match(focused, /Candidate built a routing service/);
   assert.match(focused, /location: Ireland/);
-  assert.match(focused, /saved LinkedIn capture/);
+  assert.match(focused, /saved job-board capture/);
   assert.match(focused, /Selected evaluation instructions, archive full JD/);
   assert.doesNotMatch(focused, /All official sections/);
   const full = evaluationPromptWithSources({ ...input, focused: false });
@@ -50,9 +50,17 @@ test('canonical posting keys match only a complete captured JD belonging to the 
   insert({source: 'apify-linkedin-job', url: linked, jd: 'title only'});
   insert({source: 'apify-linkedin-post', url: linked, jd: 'invalid '.repeat(100)});
   insert({source: 'apify-linkedin-job', url: 'https://example.org/other', jd: 'truncated '.repeat(3000)});
+  const irish = 'https://www.irishjobs.ie/job/2020';
+  const indeed = 'https://ie.indeed.com/viewjob?jk=abcdefab12345678';
+  insert({source: 'irishjobs', url: irish, sourceUrl: irish, jd, capturedAt: new Date().toISOString()});
+  insert({source: 'indeed', url: indeed, sourceUrl: indeed, jd, capturedAt: new Date(Date.now() - 2 * 86_400_000).toISOString()});
+  insert({source: 'irishjobs', url: 'https://example.org/unattributed', sourceUrl: irish, jd, capturedAt: new Date().toISOString()});
   db.close();
   assert.equal(findCapturedEvaluationJd(linked, root, key), jd);
   assert.equal(findCapturedEvaluationJd(employer, root, key), jd);
   assert.equal(findCapturedEvaluationJd('https://example.org/other', root, key), null);
   assert.equal(findCapturedEvaluationJd('https://example.org/unknown', root, key), null);
+  assert.equal(findCapturedEvaluationJd(irish, root, key), jd);
+  assert.equal(findCapturedEvaluationJd(indeed, root, key), null);
+  assert.equal(findCapturedEvaluationJd('https://example.org/unattributed', root, key), null);
 });

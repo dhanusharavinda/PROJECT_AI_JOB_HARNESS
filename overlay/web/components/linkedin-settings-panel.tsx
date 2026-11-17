@@ -72,10 +72,11 @@ export function LinkedinSettingsPanel({ section }: { section: "jobs" | "posts" |
       const nextSettings = { ...settings };
       for (const key of listKeys) nextSettings[key] = lines(listText[key] ?? settings[key].join("\n"));
       const response = await fetch("/api/linkedin-discovery", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "save", section, settings: nextSettings, token: section === "connection" ? token : "" }) });
+        body: JSON.stringify({ action: "save", section, settings: Object.fromEntries(Object.entries(nextSettings).filter(([key]) => key !== "jobsEnabled" && key !== "postsEnabled")), token: section === "connection" ? token : "" }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not save LinkedIn settings.");
       setSettings(result.settings); setListText(textFields(result.settings)); setTokenSet(result.tokenSet); setToken("");
+      window.dispatchEvent(new Event("harness-discovery-saved"));
       setMessage(section === "connection" ? "Apify settings saved." : section === "jobs" ? "LinkedIn job search saved." : "Hiring post search saved.");
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not save LinkedIn settings."); }
     finally { setBusy(false); }
@@ -98,7 +99,7 @@ export function LinkedinSettingsPanel({ section }: { section: "jobs" | "posts" |
 
   return <section id={group.id} aria-labelledby={group.id + "-heading"} className="mt-5">
     <h2 id={group.id + "-heading"} className="font-display text-xl text-foreground">{group.title}</h2>
-    {section !== "connection" && <p className="mt-1 text-sm text-muted">{section === "jobs" ? "Listings join the shared job pipeline." : "Recruiter posts appear in Explore and run separately from job discovery."} <a href="#linkedin-settings" className="text-brand-text underline">Apify token and spending limits</a></p>}
+    {section !== "connection" && <p className="mt-1 text-sm text-muted">{section === "jobs" ? "Listings join the shared job pipeline." : "Recruiter posts appear in Explore and run separately from job discovery."} <a href={section === "jobs" ? "#source-linkedin" : "#source-posts"} className="text-brand-text underline">Source switch and rate</a>{" · "}<a href="#apify-spend" className="text-brand-text underline">Actual spend</a></p>}
     {!settings ? <p className="mt-4 text-sm text-muted">Loading LinkedIn settings…</p> : <form onSubmit={save} className="mt-5 space-y-7">
       {section === "connection" && <div className="space-y-3 border-b border-border pb-6">
         <label className={label}>Apify API token <span className="font-normal text-muted">({tokenSet ? "saved" : "not saved"})</span>
@@ -109,12 +110,11 @@ export function LinkedinSettingsPanel({ section }: { section: "jobs" | "posts" |
 
       {section === "jobs" && <fieldset id="linkedin-jobs" disabled={busy} className="space-y-4">
         <legend className="sr-only">LinkedIn job search fields</legend>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.jobsEnabled} onChange={event => edit("jobsEnabled", event.target.checked)} /> Include LinkedIn jobs in Pipeline</label>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className={label}>Search terms<input className={field} disabled={urlMode} value={settings.jobKeywords} onChange={event => edit("jobKeywords", event.target.value)} /></label>
           <label className={label}>Job location<select className={field} disabled={urlMode || settings.jobSplitIreland} value={settings.jobLocation} onChange={event => edit("jobLocation", event.target.value)}><option value="Ireland">Ireland, all locations</option>{cities.map(city => <option key={city} value={`${city}, Ireland`}>{city}</option>)}{settings.jobLocation !== "Ireland" && !cities.some(city => settings.jobLocation === `${city}, Ireland`) && <option value={settings.jobLocation}>{settings.jobLocation} (saved location)</option>}</select></label>
           <label className={label}>Posted within<select className={field} disabled={urlMode} value={settings.jobDatePosted} onChange={event => edit("jobDatePosted", event.target.value)}><option value="past24Hours">24 hours</option><option value="pastWeek">Week</option><option value="pastMonth">Month</option><option value="anyTime">Any time</option></select></label>
-          <label className={label}>Results per search<input className={field} type="number" min={1} max={1000} value={settings.jobLimit} onChange={event => edit("jobLimit", event.target.valueAsNumber)} /></label>
+          <label id="linkedin-job-limits" className={label}>Results per search<input className={field} type="number" min={1} max={1000} value={settings.jobLimit} onChange={event => edit("jobLimit", event.target.valueAsNumber)} /></label>
           <label className={label}>Check interval (minutes)<input className={field} type="number" min={30} max={1440} value={settings.jobIntervalMinutes} onChange={event => edit("jobIntervalMinutes", event.target.valueAsNumber)} /></label>
         </div>
         <fieldset disabled={urlMode} className="space-y-2">
@@ -143,7 +143,6 @@ export function LinkedinSettingsPanel({ section }: { section: "jobs" | "posts" |
 
       {section === "posts" && <fieldset disabled={busy} className="space-y-4">
         <legend className="sr-only">Hiring post search fields</legend>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postsEnabled} onChange={event => edit("postsEnabled", event.target.checked)} /> Search recruiter and hiring posts</label>
         <div className="space-y-3">
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={settings.postSearchByLocation} onChange={event => edit("postSearchByLocation", event.target.checked)} /> Add location keywords to LinkedIn post searches</label>
           <p className="max-w-prose text-xs text-muted">Narrows collection by adding a quoted OR group of these locations to each search query. Your saved base queries stay unchanged. This uses LinkedIn query targeting, not a dedicated location filter or AI. It can miss eligible remote roles that omit these words. Turn it off for broader collection. Each combined query is limited to 1,000 characters.</p>
@@ -175,7 +174,7 @@ export function LinkedinSettingsPanel({ section }: { section: "jobs" | "posts" |
           <label className={label}>Author profile or company URLs<textarea className={field} rows={3} value={listText.postAuthorUrls ?? ""} onChange={event => editLines("postAuthorUrls", event.target.value)} /></label>
           <div className="space-y-4">
             <label className={label}>Posted within<select className={field} value={settings.postPostedLimit} onChange={event => edit("postPostedLimit", event.target.value)}><option value="1h">1 hour</option><option value="24h">24 hours</option><option value="week">Week</option><option value="month">Month</option></select></label>
-            <label className={label}>Posts per query<input className={field} type="number" min={1} max={50} value={settings.postMaxPerQuery} onChange={event => edit("postMaxPerQuery", event.target.valueAsNumber)} /></label>
+            <label id="linkedin-post-limits" className={label}>Posts per query<input className={field} type="number" min={1} max={50} value={settings.postMaxPerQuery} onChange={event => edit("postMaxPerQuery", event.target.valueAsNumber)} /></label>
             <label className={label}>Check interval (minutes)<input className={field} type="number" min={30} max={1440} value={settings.postIntervalMinutes} onChange={event => edit("postIntervalMinutes", event.target.valueAsNumber)} /></label>
           </div>
         </div>
@@ -194,13 +193,13 @@ export function LinkedinSettingsPanel({ section }: { section: "jobs" | "posts" |
         </div></details>
       </fieldset>}
 
-      {section === "connection" && <fieldset disabled={busy} className="space-y-4">
+      {section === "connection" && <fieldset id="apify-limits" disabled={busy} className="space-y-4">
         <legend className="font-semibold text-foreground">On-demand research and spending</legend>
-        <p className="text-xs text-muted">Company research and job poster email lookup run only from an evaluated Pipeline job when you press a research button.</p>
+        <p className="text-xs text-muted">The harness reserves the per-run limit before each actor starts. IrishJobs and Indeed also incur platform usage. <a className="text-brand-text underline" href="#lookup-controls">Manage post and research switches</a>.</p>
         <div className="grid gap-4 sm:grid-cols-3">
           <label className={label}>Poster lookups per day<input className={field} type="number" min={1} max={20} value={settings.profileMaxPerDay} onChange={event => edit("profileMaxPerDay", event.target.valueAsNumber)} /></label>
-          <label className={label}>Maximum per Apify run, USD<input className={field} type="number" min={0.01} max={5} step={0.01} value={settings.perRunCapUsd} onChange={event => edit("perRunCapUsd", event.target.valueAsNumber)} /></label>
-          <label className={label}>Monthly harness cap, USD<input className={field} type="number" min={0.01} max={200} step={0.01} value={settings.monthlyCapUsd} onChange={event => edit("monthlyCapUsd", event.target.valueAsNumber)} /></label>
+          <label className={label}>Actor charge limit per run, USD<input className={field} type="number" min={0.01} max={5} step={0.01} value={settings.perRunCapUsd} onChange={event => edit("perRunCapUsd", event.target.valueAsNumber)} /></label>
+          <label className={label}>Monthly harness budget, USD<input className={field} type="number" min={0.01} max={200} step={0.01} value={settings.monthlyCapUsd} onChange={event => edit("monthlyCapUsd", event.target.valueAsNumber)} /></label>
         </div>
       </fieldset>}
       <div className="flex flex-wrap items-center gap-3"><Button type="submit" disabled={busy}>{busy ? "Saving…" : group.save}</Button>

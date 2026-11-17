@@ -41,6 +41,30 @@ const candidate = {
 const scanBody = (url = direct) => `# Pipeline\n## Pending\n\n- [ ] ${url} | Career Ops Test | Applied AI Engineer | Dublin, Ireland | posted: 2026-11-13\n\n## Processed\n`;
 const done = (stdout = '', stderr = '', code = 0) => ({ code, stdout, stderr });
 
+test('board-only evaluation uses a recent attributed description and checks stale listings live', { skip: !upstreamPresent }, async t => {
+  const config = await fixture(t);
+  await Promise.all([writeFile(join(config.dataRoot, 'cv.md'), 'Fixture candidate'),
+    writeFile(join(config.dataRoot, 'config', 'profile.yml'), 'location: Galway')]);
+  const calls = [];
+  const adapter = makeCareerOps(config, async (_bin, args) => {
+    calls.push(basename(args[0]));
+    assert.equal(calls.at(-1), 'fetch-jd.mjs');
+    return done('', '', 3);
+  });
+  for (const [source, url] of [['indeed', 'https://ie.indeed.com/viewjob?jk=aaaaaaaa11111111'], ['irishjobs', 'https://www.irishjobs.ie/job/1234']]) {
+    const job = { ...candidate, source, url, sourceUrl: url, jd: 'Responsibilities: Build and maintain machine learning models. '.repeat(16),
+      capturedAt: new Date().toISOString() };
+    const prior = calls.length;
+    const result = await adapter.prepare(job, { beforeEvaluate: () => false });
+    assert.equal(result.reason, 'Duplicate employer posting.');
+    assert.equal(calls.length, prior);
+    const stale = await adapter.prepare({ ...job, capturedAt: new Date(Date.now() - 2 * 86_400_000).toISOString() });
+    assert.equal(stale.status, 'skip');
+    assert.match(stale.reason, /closed/);
+    assert.equal(calls.length, prior + 1);
+  }
+});
+
 test('retains good results from a partial scan and uses the configured fast watchlist', { skip: !upstreamPresent }, async (t) => {
   const config = await fixture(t);
   const adapter = makeCareerOps(config, async (_bin, args, options) => {

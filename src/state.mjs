@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { canonicalJobUrl, jobIdentity } from './job-identity.mjs';
+import { boardVacancyKey, canonicalJobUrl, jobIdentity } from './job-identity.mjs';
 import { evaluationQueue } from './evaluation-queue.mjs';
 export { canonicalJobUrl, jobIdentity } from './job-identity.mjs';
 
@@ -19,6 +19,8 @@ function moderationKeys(job) {
       if (!fragment && (url.pathname === '/' && !url.search || /\/(?:login|signin|careers|apply)\/?$/i.test(url.pathname) && !url.search)) continue;
       const key = jobIdentity(value);
       if (key) keys.add(key);
+      const boardKey = boardVacancyKey(value);
+      if (boardKey) keys.add(boardKey);
     } catch { /* An absent source link has no identity. */ }
   }
   const trackerKey = String(job?.id ?? '').replace(/^saved:/, '');
@@ -48,7 +50,14 @@ export function openState(dir) {
   const identityOwner = db.prepare('SELECT job_id FROM employer_urls WHERE url=?');
   const knownJob = (identity, url) => selectJob.get(identity) ?? selectJob.get(canonicalJobUrl(url));
   const lookupDecision = db.prepare('SELECT d.* FROM listing_decision_keys k JOIN listing_decisions d ON d.id=k.id WHERE k.url=?');
-  const decisionsFor = job => moderationKeys(job).map(key => lookupDecision.get(key)).filter(Boolean);
+  const oldBoardDecisions = db.prepare("SELECT k.url,d.* FROM listing_decision_keys k JOIN listing_decisions d ON d.id=k.id WHERE k.url LIKE 'https://%' AND instr(lower(k.url),?)>0");
+  const decisionsFor = job => moderationKeys(job).flatMap(key => {
+    const current = lookupDecision.get(key);
+    if (current) return [current];
+    // Existing decisions can have only the original board URL as an alias.
+    if (!/^(?:irishjobs\.ie|indeed\.com):/.test(key)) return [];
+    return oldBoardDecisions.all(key.split(':')[1]).filter(row => boardVacancyKey(row.url) === key);
+  });
   const decisionFor = job => {
     const rows = decisionsFor(job);
     return { flagged: rows.some(row => Boolean(row.flagged)), rejected: rows.some(row => Boolean(row.rejected)) };
@@ -121,7 +130,8 @@ export function openState(dir) {
         ledger.provisional ??= {};
         ledger.provisional[pending.runId] = {charged:perRunCapUsd, items:pending.items};
       }
-      ledger.spent += Number.isFinite(actualUsd) && actualUsd >= 0 ? Math.min(perRunCapUsd, actualUsd) : perRunCapUsd;
+      // Apify can bill platform usage in addition to the actor event limit.
+      ledger.spent += Number.isFinite(actualUsd) && actualUsd >= 0 ? actualUsd : perRunCapUsd;
       this.set(key, JSON.stringify(ledger));
     },
     provisionalApify() {

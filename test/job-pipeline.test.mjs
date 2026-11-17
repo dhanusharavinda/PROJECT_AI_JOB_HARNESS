@@ -9,6 +9,7 @@ import { scanLinkedinSources } from '../src/linkedin-discovery.mjs';
 import { linkedinDefaults, writeLinkedinSettings, writeApifyToken } from '../src/linkedin-settings.mjs';
 import { jobSourceDefaults } from '../src/job-source-settings.mjs';
 import { collectFantasticJobs } from '../src/fantastic-jobs.mjs';
+import { collectBoardJobs } from '../src/board-scrapers.mjs';
 import { experienceMatches, relatedAiRole } from '../src/job-admission.mjs';
 
 test('manual jobs pipeline runs employer first, forces only LinkedIn jobs, and deduplicates the actual inbox', async () => {
@@ -114,6 +115,74 @@ test('experience uses explicit role and JD evidence, while unlabelled and Mid-Se
   assert.equal(experienceMatches({ title: 'ML Engineer', minimumYears: 7 }, levels), false);
   assert.equal(experienceMatches({ title: 'ML Engineer', seniorityLevel: 'Not Applicable' }, levels), true);
   assert.equal(experienceMatches({ title: 'Staff AI Engineer' }, [...levels, 'senior']), true);
+});
+
+test('IrishJobs and Indeed share admission, employer aliases, evaluation captures and zero-call dataset replay', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'irish-board-intake-'));
+  const state = openState(join(dir, 'state'));
+  t.after(() => { state.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeApifyToken(dir, 'apify_api_abcdefghijklmnop');
+  const settings = structuredClone(jobSourceDefaults);
+  settings.mode = 'pick';
+  settings.irishjobs.enabled = settings.indeed.enabled = true;
+  settings.irishjobs.input.maxResults = 3;
+  writeFileSync(join(dir, '.harness', 'job-sources.json'), JSON.stringify(settings));
+  mkdirSync(join(dir, 'data'));
+  const config = { dataRoot: dir, careerOps: join(process.cwd(), 'private', 'career-ops') };
+  const direct = 'https://job-boards.greenhouse.io/acme/jobs/123456';
+  const irishUrl = id => 'https://www.irishjobs.ie/job/current-label/acme-job' + id;
+  const prev = 'https://irishjobs.ie/job/previous-label/acme-job91000';
+  const jd = 'Responsibilities: You will deploy machine learning models to production. '.repeat(8).trim();
+  const irish = (id, title, location, extra = {}) => ({ url: irishUrl(id), company: 'Acme', title, location, ...extra });
+  const indeed = (id, title, extra = {}) => ({ id, title: { text: title }, company: { name: 'Acme' },
+    location: { formatted: 'Galway', country: 'IE' }, ...extra });
+  writeFileSync(join(dir, 'data', 'pipeline.md'), '# Pipeline\n## Pending\n\n- [ ] ' + prev + ' | Acme | AI Engineer | Galway\n');
+  state.setJobDecision({ url: irishUrl(91001) }, 'rejected', true);
+  const rows = {
+    irishjobs: [irish(91000, 'AI Engineer', 'Galway'), irish(91001, 'AI Engineer', 'Galway'),
+      irish(91002, 'Software Engineer', 'Galway', { applyUrl: direct, description: jd }),
+      irish(91003, 'AI Engineer', 'Belfast, Northern Ireland'), irish(91004, 'Senior AI Engineer', 'Dublin'),
+      irish(91005, 'Warehouse operator', 'Cork')],
+    indeed: [indeed('aaaabbbbaaaabbbb', 'AI Engineer', { urls: { external: direct } }),
+      indeed('1111aaaa1111aaaa', 'Graduate AI Engineer', { urls: { external: 'https://example.org/careers' }, description: { text: jd } }),
+      indeed('2222bbbb2222bbbb', 'Machine Learning Engineer', { urls: { external: 'https://example.org/careers' }, description: { text: jd } })],
+  };
+  const called = [];
+  const args = { config, state, careerOps: { collectJobs: () => assert.fail('Unselected employer scan') },
+    collectBoard: options => collectBoardJobs({ ...options, runActor: async (actor, input, invocation) => {
+      called.push(options.source);
+      assert.equal(invocation.maxChargeUsd, linkedinDefaults.perRunCapUsd);
+      if (options.source === 'irishjobs') assert.equal(input.maxResults, 3);
+      else assert.equal(input.country, 'IE');
+      return { items: rows[options.source], costUsd: .001 };
+    } }) };
+  const result = await runJobPipeline({ ...args, sources: ['irishjobs', 'indeed'] });
+  assert.deepEqual(called, ['irishjobs', 'indeed']);
+  assert.equal(result.irishjobs.added, 1);
+  assert.equal(result.irishjobs.resultLimitReached, true);
+  assert.equal(result.irishjobs.duplicates, 1);
+  assert.deepEqual(result.irishjobs.reasons, { blocked: 1, location: 1, experience: 1, title: 1 });
+  assert.deepEqual([result.indeed.added, result.indeed.duplicates], [2, 1]);
+  assert.equal(state.captureForEvaluation(direct).jd, jd);
+  assert.equal(state.captureForEvaluation(direct).source, 'irishjobs');
+  assert.equal(state.captureForEvaluation(direct).capturedForUrl, direct);
+  assert.deepEqual(state.captureForEvaluation(direct).sources.map(record => record.source), ['irishjobs', 'indeed']);
+  for (const url of result.addedUrls) {
+    assert.equal(state.evaluationFor(url).status, 'queued');
+    assert.equal(state.get('discovery-run:' + state.identity(url)), result.startedAt);
+  }
+  assert.deepEqual(result.addedUrls, [direct, 'https://ie.indeed.com/viewjob?jk=1111aaaa1111aaaa', 'https://ie.indeed.com/viewjob?jk=2222bbbb2222bbbb']);
+  assert.equal(state.apifyBudget().spentUsd, .002);
+  const replay = await runJobPipeline({ ...args, replay: { indeed: { items: rows.indeed, runId: 'saved', capturedAt: result.startedAt } } });
+  assert.equal(replay.indeed.added, 0);
+  assert.equal(replay.indeed.duplicates, 3);
+  assert.equal(replay.usage.actorRuns, 0);
+  assert.equal(state.apifyBudget().spentUsd, .002);
+  assert.deepEqual(called, ['irishjobs', 'indeed']);
+  const history = JSON.parse(readFileSync(join(dir, '.harness', 'job-pipeline-history.json'), 'utf8'));
+  assert.equal(history[0].sources.indeed.savedRunId, 'saved');
+  assert.equal(history[1].sources.irishjobs.status, 'complete');
+  assert.equal(history[1].sources.indeed.status, 'complete');
 });
 
 test('early-career role families use responsibility evidence for adjacent software titles', () => {

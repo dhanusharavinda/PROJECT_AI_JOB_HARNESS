@@ -3,8 +3,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { canonicalJobUrl, jobIdentity, openState } from '../src/state.mjs';
 import { runTick } from '../src/worker.mjs';
+import { boardVacancyKey } from '../src/job-identity.mjs';
+import { jobSourceDefaults } from '../src/job-source-settings.mjs';
+import { writeApifyToken } from '../src/linkedin-settings.mjs';
 
 const job = { url: 'https://job-boards.greenhouse.io/example/jobs/456', company: 'Example', title: 'AI Engineer', location: 'Dublin' };
 const none = { urls: [], problems: [] };
@@ -29,6 +33,64 @@ test('URL identities ignore marketing parameters and normalize LinkedIn jobs', (
   assert.equal(canonicalJobUrl('https://ie.linkedin.com/jobs/view/applied-ai-engineer-123/?trk=email'), 'https://www.linkedin.com/jobs/view/123');
   assert.equal(canonicalJobUrl('https://user:password@example.com/jobs/1'), null);
   assert.equal(jobIdentity('https://example.org/jobs?gh_jid=456'), jobIdentity(job.url));
+  const indeed = '1111aaaa1111bbbb';
+  assert.equal(boardVacancyKey('https://www.indeed.com/jobs?vjk=' + indeed.toUpperCase()), boardVacancyKey('https://ie.indeed.com/viewjob?jk=' + indeed));
+  assert.equal(boardVacancyKey('https://indeed.com.example.org/viewjob?jk=' + indeed), null);
+  assert.equal(boardVacancyKey('https://www.irishjobs.ie/job/engineer/demo-job432'), boardVacancyKey('https://irishjobs.ie/job/432'));
+  assert.equal(boardVacancyKey('https://irishjobs.ie/jobs?title=432'), null);
+  assert.equal(boardVacancyKey('https://irishjobs.ie.example.org/job/432'), null);
+});
+
+test('paid board schedules require both switches and use their own due time, including failed attempts', async t => {
+  const f = await makeFixture(t);
+  writeApifyToken(f.config.dataRoot, 'apify_api_abcdefghijklmnop');
+  const settings = structuredClone(jobSourceDefaults);
+  settings.employer.enabled = false;
+  settings.broad.scheduled = false;
+  settings.irishjobs = { ...settings.irishjobs, enabled: true, scheduled: true, intervalMinutes: 60 };
+  settings.indeed = { ...settings.indeed, enabled: true, scheduled: false, intervalMinutes: 30 };
+  const save = () => writeFile(join(f.config.dataRoot, '.harness', 'job-sources.json'), JSON.stringify(settings));
+  await save();
+  let time = Date.now();
+  const calls = [];
+  const args = { ...f, now: () => time, scheduled: true, collectBoard: async ({ source }) => {
+    calls.push(source);
+    if (source === 'irishjobs') throw new Error('Example timed-out actor');
+    return { jobs: [], fetched: 0, invalid: 0 };
+  } };
+  await runTick({ ...args, scanOnly: true });
+  assert.deepEqual(calls, []);
+  const first = await runTick(args);
+  assert.deepEqual(calls, ['irishjobs']);
+  assert.deepEqual(first.problems, ['Example timed-out actor']);
+  settings.indeed.scheduled = true;
+  settings.indeed.enabled = false;
+  await save();
+  await runTick(args);
+  assert.deepEqual(calls, ['irishjobs']);
+  settings.indeed.enabled = true;
+  await save();
+  await runTick(args);
+  time += 30 * 60_000;
+  await runTick(args);
+  assert.deepEqual(calls, ['irishjobs', 'indeed', 'indeed']);
+  time += 30 * 60_000;
+  await runTick(args);
+  assert.deepEqual(calls, ['irishjobs', 'indeed', 'indeed', 'irishjobs', 'indeed']);
+});
+
+test('older URL-only moderation decisions apply to new board aliases and remain reversible', async t => {
+  const f = await makeFixture(t);
+  const old = 'https://www.indeed.com/viewjob?jk=ABCDEFABCDEF1111&from=saved';
+  const next = 'https://ie.indeed.com/viewjob?jk=abcdefabcdef1111';
+  f.state.setJobDecision({ url: old }, 'rejected', true);
+  const db = new DatabaseSync(join(f.config.dataRoot, 'state.sqlite'));
+  try { db.prepare('DELETE FROM listing_decision_keys WHERE url=?').run(boardVacancyKey(old)); }
+  finally { db.close(); }
+  assert.equal(f.state.isJobBlocked({ url: next }), true);
+  assert.equal(f.state.isJobBlocked({ url: next.replace('1111', '2222') }), false);
+  f.state.setJobDecision({ url: next }, 'rejected', false);
+  assert.equal(f.state.isJobBlocked({ url: old }), false);
 });
 
 test('old discovery is visible but silent and a later alias alerts once', async t => {

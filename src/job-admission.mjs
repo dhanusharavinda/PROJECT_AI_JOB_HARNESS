@@ -2,14 +2,14 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { jobIdentity } from './state.mjs';
+import { boardVacancyKey } from './job-identity.mjs';
 import { linkedinDefaults, readLinkedinSettings } from './linkedin-settings.mjs';
 import { jobSourceDefaults, readJobSourceSettings } from './job-source-settings.mjs';
 import { queueDiscoveryEvaluations } from './discovery-evaluations.mjs';
 
 const defaultWatchlist = fileURLToPath(new URL('../config/ireland-watchlist.yml', import.meta.url));
 const fold = value => String(value ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const sourceName = { employer: 'employer', broad: 'broad-ats', linkedin: 'apify-linkedin-job', fantastic: 'fantastic-jobs' };
-const aliases = job => [...new Set([job.url, job.sourceUrl, job.applyUrl].map(jobIdentity).filter(Boolean))];
+const sourceName = { employer: 'employer', broad: 'broad-ats', linkedin: 'apify-linkedin-job', fantastic: 'fantastic-jobs', irishjobs: 'irishjobs', indeed: 'indeed' };
 
 export function experienceMatches(job, levels) {
   if (!levels?.length) return true;
@@ -75,7 +75,8 @@ export function linkedinRoleGate(scan, watch, linkedin) {
 
 export function statedMinimumYears(job, parseYearsRequirement) {
   const parsed = job.jd ? parseYearsRequirement(job.jd) : null;
-  return parsed?.status === 'stated' && parsed.confident ? parsed.min : null;
+  const structured = Number.isSafeInteger(job.minimumYears) && job.minimumYears >= 0 ? job.minimumYears : null;
+  return parsed?.status === 'stated' && parsed.confident ? Math.max(parsed.min, structured ?? 0) : structured;
 }
 
 export function verifiedIrishLocation(location) {
@@ -104,22 +105,28 @@ export async function admitJobCandidates({ config, state, batches, now = Date.no
   const fantasticTitle = titleGate(fantasticTerms, settings.fantastic.input.titleExclusionSearch, fantasticRelated || !fantasticTerms.length);
   const negativeGate = terms => scan.buildTitleFilter({ negative: [...(watch.title_filter?.negative ?? []), ...terms] });
   const fantasticAllowed = negativeGate(settings.fantastic.input.titleExclusionSearch ?? []);
+  const boardTitle = scan.buildTitleFilter(watch.title_filter ?? {});
+  const boardAllowed = negativeGate([]);
   const paths = { pipelinePath: join(config.dataRoot, 'data', 'pipeline.md'),
     scanHistoryPath: join(config.dataRoot, 'data', 'scan-history.tsv'), applicationsPath: resolveTrackerPath(config.dataRoot) };
   await mkdir(join(config.dataRoot, 'data'), { recursive: true });
   const policy = scan.scanHistoryPolicy(watch);
   const { seen, identityPromotableUrls } = scan.loadSeenUrls(policy, paths);
+  // Older tracker and scan-history entries can have a previous IrishJobs slug.
+  const seenBoardKeys = new Set([...seen].map(boardVacancyKey).filter(Boolean));
   const readBoard = async () => parseInbox(await readFile(paths.pipelinePath, 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return '';
   }));
   const before = await readBoard();
-  const destinations = new Map(before.flatMap(row => [[jobIdentity(row.url), row.url], [scan.seenJobKey(row.url), row.url]]));
+  const keysFor = url => [jobIdentity(url), scan.seenJobKey(url), boardVacancyKey(url)].filter(Boolean);
+  const destinations = new Map(before.flatMap(row => keysFor(row.url).map(key => [key, row.url])));
   const priorKeys = new Set(destinations.keys());
   const pending = new Map();
   const observed = [];
   for (const batch of batches) {
     const stats = counts[batch.id];
+    const board = batch.id === 'irishjobs' || batch.id === 'indeed';
     const ranked = batch.jobs.map(input => {
       const minimumYears = statedMinimumYears(input, parseYearsRequirement);
       const early = /\b(?:entry|junior|graduate|associate|intern|internship|new grad|(?:engineer|scientist|developer) i)\b/i.test(input.title)
@@ -130,13 +137,14 @@ export async function admitJobCandidates({ config, state, batches, now = Date.no
     let accepted = 0;
     for (const { input } of ranked) {
       const job = { ...input, source: input.source || sourceName[batch.id] };
-      const keys = [...new Set([...aliases(job), ...[job.url, job.sourceUrl, job.applyUrl].filter(Boolean).map(url => scan.seenJobKey(url))])];
+      const keys = [...new Set([job.url, job.sourceUrl, job.applyUrl].filter(Boolean).flatMap(keysFor))];
       const direct = keys.map(key => destinations.get(key) || state.get('discovery-alias:' + key)).find(Boolean);
       let reason;
       if (state.isJobBlocked?.(job) || (direct && state.isJobBlocked?.({ ...job, url: direct }))) reason = 'blocked';
       else if (!keys.length || !job.company || !job.title) reason = 'incomplete';
       else if (!verifiedIrishLocation(job.location)) reason = 'location';
       else if (batch.id === 'linkedin' && !linkedinAccepts(job)) reason = 'title';
+      else if (board && !boardTitle(job.title) && !(boardAllowed(job.title) && relatedAiRole(job))) reason = 'title';
       else if (batch.id === 'fantastic' && !fantasticTitle(job.title)
         && !(fantasticRelated && fantasticAllowed(job.title) && relatedAiRole(job))) reason = 'title';
       else if (batch.id !== 'fantastic' && !experienceMatches(job, batch.id === 'linkedin' ? linkedin.jobExperienceLevels : settings[batch.id].experienceLevels)) reason = 'experience';
@@ -155,7 +163,8 @@ export async function admitJobCandidates({ config, state, batches, now = Date.no
       }
       stats.eligible++;
       const destination = direct || job.url;
-      const inRegistry = scan.isOfferSeen({ ...job, url: destination }, seen, identityPromotableUrls);
+      const inRegistry = scan.isOfferSeen({ ...job, url: destination }, seen, identityPromotableUrls)
+        || keys.some(key => seen.has(key) || seenBoardKeys.has(key));
       // Persistent aliases only identify the destination. The live inbox/history
       // controls whether a previously seen posting may be re-admitted.
       const key = jobIdentity(destination);
@@ -196,6 +205,14 @@ export async function admitJobCandidates({ config, state, batches, now = Date.no
     for (const alias of keys) state.set('discovery-alias:' + alias, destination);
     if (after.has(key)) {
       const supplied = Object.fromEntries(Object.entries(job).filter(([, value]) => value !== undefined && value !== null && value !== ''));
+      if (supplied.jd && (batch.id === 'irishjobs' || batch.id === 'indeed')) supplied.capturedForUrl = destination;
+      // A search-only duplicate must not relabel or refresh an earlier full JD.
+      if (!supplied.jd && state.captureForEvaluation(destination)?.jd) {
+        delete supplied.capturedAt;
+        delete supplied.portal;
+        delete supplied.source;
+        delete supplied.sourceUrl;
+      }
       state.attachJob({ ...supplied, url: destination, sources: records });
     }
     if (batch.onObserved) await batch.onObserved(job, destination);

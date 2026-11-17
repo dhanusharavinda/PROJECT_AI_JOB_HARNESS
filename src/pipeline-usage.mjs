@@ -79,7 +79,7 @@ export async function refreshPipelineCharges(directory, state, token, readCost) 
 export async function appendPipelineHistory(directory, receipt) {
   const file = join(directory, 'job-pipeline-history.json');
   const history = await readHistory(file);
-  const sources = receipt.sources ?? Object.fromEntries(['employer', 'broad', 'linkedin', 'fantastic']
+  const sources = receipt.sources ?? Object.fromEntries(['employer', 'broad', 'linkedin', 'fantastic', 'irishjobs', 'indeed']
     .filter(id => receipt[id]).map(id => [id, receipt[id]]));
   const entry = { operation: receipt.operation, label: receipt.label, startedAt: receipt.startedAt,
     finishedAt: receipt.finishedAt, usage: receipt.usage, sources };
