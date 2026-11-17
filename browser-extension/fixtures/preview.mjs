@@ -16,6 +16,9 @@ globalThis.chrome = { runtime: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', getURL:
   if (message.action === 'scan') return structuredClone(snapshot);
   if (message.action === 'connection-status') return { ok: true, paired: true, provider: 'Synthetic AI', model: 'Preview only' };
   if (message.action === 'validate-context') return { ok: true };
+  if (message.action === 'navigation-status') return { ok: true, guardActive: false };
+  if (message.action === 'next-step') return { ok: false, advanced: false, guardActive: false, reason: 'Preview: the final submission remains manual.' };
+  if (message.action === 'resume-manual') return { ok: true, guardActive: false };
   if (message.action === 'fill') {
     const results = message.request.actions.map(action => { const found = snapshot.fields.find(item => item.id === action.id); found.value = action.value; found.filled = true; return { id: action.id, ok: true }; });
     return { results };

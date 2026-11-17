@@ -4,6 +4,7 @@
 <body>
   <header><div><h1>Apply Companion</h1><p>Understand. Review. You submit.</p></div><span class="local-label">Your browser session</span></header>
   <nav aria-label="Workspace"><button data-tab="review" aria-current="page">Review</button><button data-tab="profile">Profile &amp; resume</button><button data-tab="memory">Answers</button></nav>
+  <div class="role-switcher"><label for="active-role">Applying as</label><div class="row"><select id="active-role"></select><button id="manage-role" class="quiet">Manage roles</button></div><p id="role-summary" class="hint"></p></div>
   <div id="status" role="status" aria-live="polite"></div>
   <main>
     <section id="review" aria-label="Application review">
@@ -11,6 +12,11 @@
       <p id="target">Open an application, then click the extension icon.</p>
       <button id="understand" class="primary full-width">Understand this form</button>
       <p id="agent-summary" class="hint">Draft answers from your reviewed profile, resume and saved answers using the AI selected in CareerOps.</p>
+      <label class="check-line"><input type="checkbox" id="learn-approved" checked> Learn from approved answers</label>
+      <p class="hint">Remembers answers you approve or successfully fill for this role and site. Change an answer's scope before approving it.</p>
+      <label class="check-line"><input type="checkbox" id="auto-next" checked> Automatically continue after filling</label>
+      <p class="hint">Continues only when required fields are complete. Next runs with outgoing page requests paused. If the next page needs the server, resume manual control. Submit stays manual.</p>
+      <div id="manual-control" class="notice" hidden><p>Outgoing page requests are paused for this application tab. Returning to manual control requires a fresh tab and may lose unsaved fields. Copy your answers first. The extension never clicks Submit.</p><button id="resume-manual">Return to manual control</button><div id="reload-manual-notice" hidden><p>Copy unsaved answers first. This closes the guarded tab and opens a fresh application tab. Unsaved fields may be lost.</p><button id="reload-manual">Reload for manual control</button></div></div>
       <ol id="agent-progress" aria-label="Form preparation progress" hidden><li data-step="scan">Read form</li><li data-step="inspect">Read choices</li><li data-step="interpret">Understand</li><li data-step="review">Review</li></ol>
       <details class="review-options"><summary>Form options and connection</summary>
         <label class="check-line"><input type="checkbox" id="inspect-options" checked> Inspect supported dropdowns to read their choices</label>
@@ -29,25 +35,29 @@
       </details>
       <p id="coverage" class="notice" hidden></p>
       <div id="plan"><div class="empty"><h3>Answers grounded in your experience</h3><p>Review your resume and profile once. Then understand the application, check each draft and fill the answers you choose.</p><button id="setup">Review profile &amp; resume</button></div></div>
-      <div id="fill-bar" hidden><p id="selection-count"></p><button id="fill" class="primary">Fill selected fields</button><p class="hint">Filling shares these values with this website. Some websites save as you type.</p></div>
+      <div id="fill-bar" hidden><p id="selection-count"></p><button id="fill" class="primary">Fill selected fields</button><button id="continue-step" class="quiet full-width">Continue to next step</button><p class="hint">Filling shares these values with this website. Some websites save as you type.</p></div>
     </section>
     <section id="profile" aria-label="Profile and resume" hidden>
-      <h2>Your resume</h2><p class="hint">PDF or plain text, up to 3 MB. Text extraction happens inside this extension. Review the extracted text before making it available to AI.</p>
+      <h2>Role profiles</h2><p class="hint">Each role keeps its own experience, projects, resume and approved answers. A role title is a target, never a claim about your skills.</p>
+      <label for="role-name">Role name</label><input id="role-name" maxlength="80"><div class="row role-actions"><button id="rename-role">Rename role</button><button id="add-role">Add as new role</button><button id="delete-role" class="quiet danger">Delete role</button></div>
+      <div id="delete-role-confirm" class="notice" hidden><p id="delete-role-description"></p><div class="row"><button id="confirm-delete-role" class="danger">Delete this role and its answers</button><button id="cancel-delete-role">Cancel</button></div></div>
+      <h2>Resume for this role</h2><p class="hint">PDF or plain text, up to 3 MB. Text extraction happens inside this extension. Review the extracted text before making it available to AI.</p>
       <label for="resume-file">Choose resume</label><input type="file" id="resume-file" accept=".pdf,.txt,application/pdf,text/plain">
       <div class="row"><p id="resume-name">No resume saved.</p><button id="remove-resume" class="quiet" hidden>Remove</button></div>
+      <label class="check-line"><input type="checkbox" id="resume-fallback"> Use the shared base resume when this role has no resume</label><p id="base-resume-name" class="hint"></p>
       <details><summary>Read extracted text</summary><textarea id="resume-text" readonly rows="10" aria-label="Extracted resume text"></textarea><p class="hint">Scanned PDFs need OCR elsewhere. Extraction can miss text or links.</p></details>
       <label class="check-line"><input type="checkbox" id="resume-reviewed"> I reviewed the extracted text. Use it to draft my answers.</label>
       <div id="suggestions" hidden><h3>Found in your resume</h3><p class="hint">Check each suggestion before copying it to your profile.</p><div id="suggestion-list"></div></div>
-      <h2>Reviewed profile</h2><p class="hint">Only saved facts are used. Leave unknown facts blank. Eligibility, salary and demographic answers always need your explicit answer.</p>
-      <form id="profile-form"><div id="profile-fields"></div><label for="context">Reviewed experience and context</label><textarea id="context" rows="6" maxlength="10000" placeholder="Projects, preferences and facts you want the assistant to know"></textarea><p class="hint">Saving confirms these notes are accurate. AI can use them as evidence for future answers.</p><button type="submit" class="primary">Save reviewed profile</button></form>
+      <h2>Reviewed facts</h2><p class="hint">Contact and current employment details below are shared across roles. Only saved facts are used. Leave unknown facts blank. Eligibility, salary and demographic answers always need your explicit answer.</p>
+      <form id="profile-form"><div id="profile-fields"></div><details><summary>Optional details for this role</summary><p class="hint">Override a shared value only when this role needs a different accurate value, such as a portfolio URL. Blank fields use the shared profile.</p><div id="role-profile-fields"></div></details><label for="context">Reviewed experience for this role</label><textarea id="context" rows="5" maxlength="10000" placeholder="Accurate experience and preferences relevant to this role"></textarea><label for="role-projects">Projects relevant to this role</label><textarea id="role-projects" rows="5" maxlength="10000" placeholder="What you built, your contribution, and results you can support"></textarea><label for="base-context">Reviewed notes shared across roles</label><textarea id="base-context" rows="4" maxlength="10000" placeholder="Accurate facts you want available to every role"></textarea><p id="profile-review-status" class="hint"></p><p class="hint">Saving confirms these notes are accurate. AI can use them as evidence for future answers. Unsaved changes stay in this panel when you switch roles.</p><button type="submit" class="primary">Save reviewed profile</button></form>
     </section>
     <section id="memory" aria-label="Remembered answers" hidden>
-      <h2>Remembered answers</h2><p class="hint">AI can reuse the meaning of your reviewed answers for related questions within their saved scope. Sensitive answers require an exact match and your approval on every form.</p>
+      <h2>Remembered answers</h2><p id="memory-count" class="hint"></p><p class="hint">Only this role's answers and shared answers are used. AI can reuse their meaning for differently worded questions within the saved website scope. Your corrections become reviewed evidence. Sensitive answers require an exact match and your approval on every form.</p>
       <div class="row"><button id="export">Export backup</button><label class="file-button" for="import">Import backup<input id="import" type="file" accept=".json,application/json"></label></div>
-      <p class="hint">Saved in this browser profile until you delete it or remove the extension. Backups include profile, context and answers, but no resume file. Keep them private.</p>
+      <p class="hint">Saved in this browser profile until you delete it or remove the extension. Backups include every role, reviewed facts and answers, but no resume text, resume file or connection token. Keep them private.</p>
       <div id="answers"></div>
     </section>
   </main>
-  <footer>Review every answer. You control Next, consent and Submit. LinkedIn and its subdomains are excluded. Unsupported controls get ready-to-copy answers.</footer>
+  <footer>Review every answer. Consent and Submit stay manual. LinkedIn and its subdomains are excluded. Unsupported controls get ready-to-copy answers.</footer>
   <script type="module" src="src/panel.mjs"></script>
 </body></html>

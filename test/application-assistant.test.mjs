@@ -62,6 +62,7 @@ test('input normalization preserves contextual field details and excludes Linked
   const normalized = normalizeApplicationInput(raw);
   assert.equal(normalized.snapshot.fields[0].nearbyText, 'Explain relevant software');
   assert.equal(normalized.snapshot.fields[0].optionsObserved, true);
+  assert.equal(normalizeApplicationInput(input({ role: null })).role, null);
   for (const url of ['https://linkedin.com/jobs', 'https://www.linkedin.com/jobs', 'https://a.linkedin.com./jobs', 'file:///c:/test.html', 'https://user:pass@employer.example']) assert.throws(() => normalizeApplicationInput(input({ snapshot: { url, fields: [] } })), /excluded/);
   assert.throws(() => normalizeApplicationInput(input({ snapshot: { url: raw.snapshot.url, fields: [field(), field()] } })), /duplicate/);
   assert.throws(() => normalizeApplicationInput(input({ resume: { text: 'x'.repeat(60001), reviewed: true } })), /oversized/);
@@ -176,6 +177,29 @@ test('unreviewed sources never reach a provider, and unknown fields are returned
   const raw = input(); raw.profile.reviewed = false; raw.resume.reviewed = false;
   const result = await generateApplicationPlan({ config, input: raw, runModel: () => assert.fail('unreviewed facts must not be sent') });
   assert.equal(result.fields[0].status, 'question');
+});
+
+test('role memory and project evidence are isolated, reviewed and invalidate cached plans', async t => {
+  const config = await fixture(t);
+  const raw = input();
+  raw.role = { id: 'ai', name: 'AI Engineer', context: 'Focus on production AI.', projects: 'Built a clinical document assistant with Python.', reviewed: true };
+  raw.answers = [{ id: 'ai-memory', key: '', label: 'Relevant project', value: 'AI project correction', scope: '*', roleId: 'ai', reviewed: true },
+    { id: 'data-memory', key: '', label: 'Relevant project', value: 'Private data role answer', scope: '*', roleId: 'data', reviewed: true }];
+  const normalized = normalizeApplicationInput(raw);
+  assert.deepEqual(normalized.answers.map(answer => answer.id), ['ai-memory']);
+  const sources = applicationSources(normalized);
+  assert.equal(sources.find(source => source.id === 'role:projects').text, raw.role.projects);
+  assert.equal(JSON.stringify(sources).includes('Private data role answer'), false);
+  assert.equal(sources.some(source => source.text === 'AI Engineer'), false);
+  let calls = 0;
+  const runModel = async () => { calls++; return JSON.stringify({ fields: [proposal()] }); };
+  const initial = await generateApplicationPlan({ config, input: raw, runModel });
+  await generateApplicationPlan({ config, input: raw, runModel }); assert.equal(calls, 1);
+  raw.role = { id: 'data', name: 'Data Engineer', projects: 'Built a Python ingestion pipeline.', reviewed: true };
+  const changed = await generateApplicationPlan({ config, input: raw, runModel });
+  assert.notEqual(changed.inputDigest, initial.inputDigest); assert.equal(calls, 2);
+  raw.role.reviewed = false;
+  assert.equal(applicationSources(normalizeApplicationInput(raw)).some(source => source.id.startsWith('role:')), false);
 });
 
 test('Codex transport disables shell, apps, MCP and web, and passes untrusted context over stdin', async t => {

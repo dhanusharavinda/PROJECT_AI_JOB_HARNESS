@@ -1,4 +1,5 @@
 import { isConsent, isSensitive, matchingOption } from './core.mjs';
+import { effectiveState, roleContext } from './profiles.mjs';
 
 export const answerText = value => Array.isArray(value) ? value.join('\n') : String(value ?? '');
 export const hasAnswer = value => Array.isArray(value) ? value.length > 0 && value.every(item => typeof item === 'string' && item.trim()) : typeof value === 'string' && Boolean(value.trim());
@@ -20,14 +21,16 @@ export async function requestAssistantPlan(request, { token, extensionOrigin, si
 // enter the model request. The persistent panel sends the authenticated loopback
 // request so a long model response can outlive an idle extension service worker.
 export function buildAssistantRequest(snapshot, state) {
+  const effective = effectiveState(state);
   return {
     snapshot,
-    profile: { reviewed: !state.profileNeedsReview, values: state.profileNeedsReview ? {} : { ...state.profile, ...(state.context ? { knownExperience: state.context.slice(0, 10000) } : {}) } },
-    resume: state.resume?.reviewed && state.resume.text ? { name: state.resume.name, text: state.resume.text, reviewed: true } : null,
-    answers: (state.answers || []).filter(answer => answer.reviewed !== false && hasAnswer(answer.value)).map(answer => ({
+    role: roleContext(state),
+    profile: { reviewed: true, values: { ...effective.profile, ...(effective.context ? { knownExperience: effective.context.slice(0, 10000) } : {}) } },
+    resume: effective.resume?.reviewed && effective.resume.text ? { name: effective.resume.name, text: effective.resume.text, reviewed: true } : null,
+    answers: effective.answers.filter(answer => hasAnswer(answer.value)).map(answer => ({
       id: answer.id, key: answer.key, label: answer.label, context: answer.context || '', type: answer.type || '',
       help: answer.help || '', section: answer.section || '', nearbyText: answer.nearbyText || '', multiple: answer.multiple === true,
-      options: answer.options || [], value: answer.value, scope: answer.scope, reviewed: true,
+      options: answer.options || [], value: answer.value, scope: answer.scope, roleId: answer.roleId || '*', source: answer.source || 'Approved answer', approvedAt: answer.approvedAt || answer.updatedAt || '', reviewed: true,
     })),
   };
 }

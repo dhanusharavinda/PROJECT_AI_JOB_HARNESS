@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic multi-step application</title>
+<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:48px auto;padding:24px;color:#18202b}ol{display:flex;gap:48px;padding:24px}li[aria-current]{font-weight:700}label{display:block;margin:20px 0}input{display:block;margin-top:8px;padding:10px;min-width:280px}button{padding:10px 24px}section{border-top:1px solid #cbd1d8;padding:24px 0}[hidden]{display:none!important}</style></head>
+<body><h1>Synthetic application</h1><p>This local fixture never sends an application.</p>
+<form id="wizard" novalidate>
+  <ol aria-label="Application steps">
+    <li id="stage-profile" aria-current="step" aria-controls="profile-panel">Profile</li>
+    <li id="stage-details" aria-controls="details-panel">Details</li>
+    <li id="stage-review" aria-controls="review-panel">Review</li>
+  </ol>
+  <section id="profile-panel" aria-labelledby="profile-heading"><h2 id="profile-heading">Contact details</h2>
+    <label for="first-name">First name<input id="first-name" name="firstName" autocomplete="given-name" required></label>
+    <label for="email">Email<input id="email" name="email" type="email" autocomplete="email" required></label>
+    <button type="button" id="next-step">Next</button>
+  </section>
+  <section id="details-panel" aria-labelledby="details-heading" hidden><h2 id="details-heading">Professional details</h2>
+    <label for="website">Portfolio website<input id="website" name="website" type="url" autocomplete="url" required></label>
+  </section>
+  <section id="review-panel" aria-labelledby="review-heading" hidden><h2 id="review-heading">Review your application</h2>
+    <p>Read your answers before submitting the application.</p>
+    <label><input type="checkbox" id="declaration" required>I confirm that these details are accurate.</label>
+    <button type="submit" id="send-application">Submit application</button>
+  </section>
+</form><p id="fixture-status" role="status">Step 1 of 3</p><script src="wizard.js"></script></body></html>
