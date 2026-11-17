@@ -20,24 +20,37 @@ function posts(settings: ReturnType<typeof readLinkedinSettings>) {
   } catch { return []; }
 }
 
-export function GET() {
+export function GET(request: Request) {
   let settings;
   let repair = false;
   try { settings = readLinkedinSettings(careerOpsRoot()); }
   catch { settings = linkedinDefaults; repair = true; }
-  return Response.json({ settings, repair, tokenSet: Boolean(readApifyToken(careerOpsRoot())), posts: posts(settings) }, { headers });
+  const settingsOnly = new URL(request.url).searchParams.has("settings");
+  return Response.json({ settings, repair, tokenSet: Boolean(readApifyToken(careerOpsRoot())), ...(settingsOnly ? {} : { posts: posts(settings) }) }, { headers });
 }
 
 export async function POST(request: Request) {
-  const body = await readJsonObject<{ action?: string; settings?: unknown; token?: string }>(request);
+  const body = await readJsonObject<{ action?: string; section?: string; settings?: unknown; token?: string }>(request);
   if (body?.action === "save") {
-    const settings = validateLinkedinSettings(body.settings);
+    let candidate = body.settings;
+    if (body.section !== undefined) {
+      if (!["jobs", "posts", "connection"].includes(body.section) || !candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+        return Response.json({ error: "Choose a valid settings section." }, { status: 400, headers });
+      }
+      let saved;
+      try { saved = readLinkedinSettings(careerOpsRoot()); } catch { saved = linkedinDefaults; }
+      const scope = body.section;
+      const fields = Object.entries(candidate).filter(([key]) => Object.hasOwn(linkedinDefaults, key) &&
+        (scope === "jobs" ? key.startsWith("job") : scope === "posts" ? key.startsWith("post") : ["profileMaxPerDay","perRunCapUsd","monthlyCapUsd"].includes(key)));
+      candidate = { ...saved, ...Object.fromEntries(fields) };
+    }
+    const settings = validateLinkedinSettings(candidate);
     if (!settings) return Response.json({ error: "Check search URLs, queries, intervals and spending limits." }, { status: 400, headers });
     if (body.token && !/^apify_api_[A-Za-z0-9_-]{12,500}$/.test(body.token.trim())) {
       return Response.json({ error: "Paste a complete Apify API token from API & Integrations." }, { status: 400, headers });
     }
     try {
-      if (body.token) writeApifyToken(careerOpsRoot(), body.token);
+      if (body.token && (!body.section || body.section === "connection")) writeApifyToken(careerOpsRoot(), body.token);
       atomicWrite(join(careerOpsRoot(), ".harness", "linkedin-settings.json"), JSON.stringify(settings, null, 2) + "\n");
       return Response.json({ settings, tokenSet: Boolean(readApifyToken(careerOpsRoot())) }, { headers });
     } catch { return Response.json({ error: "Could not save LinkedIn discovery settings." }, { status: 500, headers }); }

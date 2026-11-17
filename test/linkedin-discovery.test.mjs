@@ -70,11 +70,13 @@ test('only verifiable Irish jobs are admitted and valid posts remain available f
 test('job preferences use supported actor fields and URL mode preserves URL locations', () => {
   const settings = { ...linkedinDefaults, jobExperienceLevels: ['entry', 'mid'], jobSplitIreland: true };
   const input = linkedinJobInput(settings);
-  assert.match(input.keywords, /entry level OR mid level/);
+  assert.deepEqual(input.urls.map(url => new URL(url).searchParams.get('f_E')), ['2', '4']);
+  assert.match(new URL(input.urls[0]).searchParams.get('keywords'), /graduate OR junior/);
+  assert.equal(new URL(input.urls[1]).searchParams.get('keywords'), settings.jobKeywords);
   assert.equal(input.experience, undefined);
   assert.equal(input.splitByLocation, true);
   assert.equal(input.splitCountry, 'IE');
-  assert.equal(input.limitPerSource, settings.jobLimit);
+  assert.equal(input.limitPerSource * input.urls.length, settings.jobLimit);
   const urlInput = linkedinJobInput({ ...settings, jobSearchUrls: ['https://www.linkedin.com/jobs/search/?location=Galway'] });
   assert.equal(urlInput.keywords, undefined);
   assert.equal(urlInput.datePosted, undefined);
@@ -143,8 +145,8 @@ test('LinkedIn jobs use the existing Pipeline admission and queue only new rows'
     assert.deepEqual(first.warnings, []);
     assert.equal(first.jobs, 1);
     assert.equal(second.jobs, 0);
-    assert.equal(input[0].under10Applicants, true);
-    assert.deepEqual(input[0].companyIds, ['12345']);
+    assert.ok(input[0].urls.every(url => new URL(url).searchParams.get('f_EA') === 'true'));
+    assert.ok(input[0].urls.every(url => new URL(url).searchParams.get('f_C') === '12345'));
     const pipeline = readFileSync(join(dir, 'data', 'pipeline.md'), 'utf8');
     assert.equal(pipeline.match(/https:\/\/www\.linkedin\.com\/jobs\/view\/1234567890/g)?.length, 1);
     applyUrl = 'https://job-boards.greenhouse.io/example/jobs/1234';
@@ -238,7 +240,8 @@ test('saved-post recheck uses AI cache without Apify credentials, collection rec
 
 test('verified actor controls map to supported inputs without optional enrichment', () => {
   const jobs = linkedinJobInput({ ...linkedinDefaults, jobGeoId: '104738515', jobDistanceMiles: 25, jobAutoConvertToAiSearch: false });
-  assert.equal(jobs.geoId, '104738515'); assert.equal(jobs.distance, 25); assert.equal(jobs.autoConvertToAiSearch, false);
+  assert.ok(jobs.urls.every(url => new URL(url).searchParams.get('geoId') === '104738515' && new URL(url).searchParams.get('distance') === '25'));
+  assert.equal(jobs.autoConvertToAiSearch, false);
   assert.equal(jobs.scrapeCompany, false);
   const urls = linkedinJobInput({ ...linkedinDefaults, jobGeoId: '104738515', jobDistanceMiles: 25,
     jobSearchUrls: ['https://www.linkedin.com/jobs/search/?location=Ireland'] });

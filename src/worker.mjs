@@ -3,6 +3,10 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { canonicalJobUrl } from './state.mjs';
 import { intervalFor } from './job-settings.mjs';
 import { scanLinkedinSources } from './linkedin-discovery.mjs';
+import { runJobPipeline } from './job-pipeline.mjs';
+import { readLinkedinSettings } from './linkedin-settings.mjs';
+import { readJobSourceSettings } from './job-source-settings.mjs';
+import { evaluationUsageHooks } from './discovery-evaluations.mjs';
 
 const minute = 60_000;
 
@@ -32,20 +36,18 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
     const added = state.add(job, status, now());
     summary[status === 'baseline' ? 'baseline' : 'discovered'] += added;
   };
-  const scan = async broad => {
-    const lane = broad ? 'broad' : 'fast';
-    const baselineKey = `${lane}_baseline`;
-    try {
-      const result = await careerOps.scan({ broad });
-      const pending = new Map((await careerOps.readPending()).map(job => [canonicalJobUrl(job.url), job]));
-      const status = state.get(baselineKey) ? 'queued' : 'baseline';
-      for (const url of result.urls) record(pending.get(canonicalJobUrl(url)) ?? { url }, status);
-      if (!result.problems.length || (broad && result.urls.length)) state.set(baselineKey, now());
-      if (broad) summary.warnings.push(...result.problems);
-      return broad ? [] : result.problems;
-    } catch (error) {
-      return [error.message];
+  const scan = async sources => {
+    const result = await runJobPipeline({ config, state, careerOps, now, sources, lockHeld: true, scheduled: true,
+      employerStatus: state.get('fast_baseline') ? 'queued' : 'baseline', broadStatus: state.get('broad_baseline') ? 'queued' : 'baseline' });
+    for (const [id, key] of [['employer', 'fast_baseline'], ['broad', 'broad_baseline']]) {
+      if (!sources.includes(id)) continue;
+      summary[state.get(key) ? 'discovered' : 'baseline'] += result[id].added;
+      if (result[id].status === 'complete' || (id === 'broad' && result[id].added)) state.set(key, now());
     }
+    summary.linkedinJobs += result.linkedin.added;
+    summary.discovered += result.linkedin.added + result.fantastic.added;
+    summary.warnings.push(...result.broad.warnings);
+    summary.problems.push(...result.employer.warnings, ...result.linkedin.warnings, ...result.fantastic.warnings);
   };
   const fail = (row, error, status) => {
     const attempts = row.attempts + 1;
@@ -107,16 +109,22 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
       alertProblems = [error.message];
     }
     summary.problems.push(...alertProblems);
-    if (!scheduled || !state.get('last_fast_attempt')
-      || now() - Number(state.get('last_fast_attempt')) >= intervalFor(config, now()) * minute) {
-      state.set('last_fast_attempt', now());
-      summary.problems.push(...await scan(false));
+    const sourceSettings = readJobSourceSettings(config.dataRoot);
+    const linkedinSettings = readLinkedinSettings(config.dataRoot);
+    const due = (key, minutes) => !state.get(key) || now() - Number(state.get(key)) >= minutes * minute;
+    const cadence = intervalFor(config, now());
+    const sources = [];
+    if (sourceSettings.employer.enabled && (!scheduled || due('last_fast_attempt', cadence))) sources.push('employer');
+    if (sourceSettings.broad?.scheduled && due('last_broad_attempt', sourceSettings.broad.intervalMinutes ?? config.broadEveryMinutes)) sources.push('broad');
+    if (!scanOnly && linkedinSettings.jobsEnabled && due('last_linkedin_jobs_attempt', linkedinSettings.jobIntervalMinutes)) sources.push('linkedin');
+    if (!scanOnly && sourceSettings.fantastic.enabled && due('last_fantastic_attempt', cadence)) sources.push('fantastic');
+    if (sources.length) {
+      try { await scan(sources); } catch (error) { summary.problems.push(oneLine(error.message)); }
     }
 
     if (!scanOnly) {
       try {
-        const linkedin = await scanLinkedinSources({ config, state, now });
-        summary.linkedinJobs = linkedin.jobs;
+        const linkedin = await scanLinkedinSources({ config, state, now, sources: ['posts'] });
         summary.hiringPosts = linkedin.posts;
         summary.warnings.push(...linkedin.warnings);
       } catch (error) {
@@ -136,6 +144,8 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
         try {
           const result = await careerOps.prepare(row.job, {
             beforeEvaluate: url => state.claimEmployerUrl(row.id, url),
+            isBlocked: job => state.isJobBlocked?.(job) || false,
+            usage: state.startEvaluationModelCall ? evaluationUsageHooks(state, row.id) : undefined,
             reserveDraft: () => {
               const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Dublin', dateStyle: 'short' }).format(now());
               const key = `drafts:${day}`;
@@ -172,12 +182,6 @@ export async function runTick({ config, state, careerOps, telegram, gmail, scanO
       }
     }
 
-    const broadDue = !state.get('last_broad_attempt')
-      || now() - Number(state.get('last_broad_attempt')) >= config.broadEveryMinutes * minute;
-    if (broadDue) {
-      state.set('last_broad_attempt', now());
-      summary.problems.push(...await scan(true));
-    }
     await collect('eventbrite', config.gmail?.eventbriteEnabled, () => gmail.collectEventbrite(), 'eventbriteFiles');
     state.set('last_tick', now());
     state.set('last_summary', JSON.stringify(summary));

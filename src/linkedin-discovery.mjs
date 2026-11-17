@@ -4,11 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { runPaidActor } from './apify-client.mjs';
 import { canonicalJobUrl, jobIdentity } from './state.mjs';
-import { makeCareerOps } from './career-ops.mjs';
+import { admitJobCandidates, verifiedIrishLocation } from './job-admission.mjs';
 import { postFilterKey, readApifyToken, readLinkedinSettings, buildPostSearchQueries, postSearchQueryLimit } from './linkedin-settings.mjs';
 import { filterLinkedinPosts } from './linkedin-post-filter.mjs';
 
-const ireland = /\b(?:ireland|dublin|cork|galway|limerick|waterford|sligo|kilkenny|athlone|maynooth|letterkenny)\b/i;
 const profileUrl = value => {
   try {
     const url = new URL(value);
@@ -56,8 +55,7 @@ export function normalizeJob(item, capturedAt = new Date().toISOString()) {
   const location = clean(item?.location, 200);
   const jd = clean(item?.descriptionText, 30_000);
   if (!url || !/^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+$/.test(url)
-    || !title || !company || !ireland.test(location.replace(/northern ireland/ig, ''))
-    || jd.length < 300) return null;
+    || !title || !company || !verifiedIrishLocation(location)) return null;
   const posterProfileUrl = profileUrl(item?.jobPosterProfileUrl);
   const posted = typeof item?.postedAt === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.+-]+Z?)?$/.test(item.postedAt)
     && Number.isFinite(Date.parse(item.postedAt)) ? new Date(item.postedAt).toISOString().slice(0, 10) : undefined;
@@ -119,38 +117,50 @@ function savedForUrl(rows, url) {
   return rows[url] ?? Object.entries(rows).find(([key]) => identity && jobIdentity(key) === identity)?.[1];
 }
 
-async function paid(state, settings, token, actor, input, runActor) {
+export async function paid(state, settings, token, actor, input, runActor) {
   const allowance = state.reserveApify(settings.monthlyCapUsd, settings.perRunCapUsd);
   if (!allowance) throw new Error('Apify monthly cap reached. Review it in Config before another run.');
   try {
     const result = await runActor(actor, input, { token, maxChargeUsd: settings.perRunCapUsd });
-    state.settleApify(allowance, result.costUsd);
+    state.settleApify(allowance, result.costUsd, result.provisional ? {runId:result.runId, items:result.items.length} : null);
     return result.items;
   } catch (error) {
-    state.settleApify(allowance, settings.perRunCapUsd);
+    state.settleApify(allowance, error.apifyCostUsd ?? settings.perRunCapUsd);
     throw error;
   }
 }
 
 export function linkedinJobInput(settings) {
-  const labels = { internship: 'internship', entry: 'entry level', associate: 'associate level', mid: 'mid level',
-    senior: 'senior level', director: 'director level', executive: 'executive level' };
-  const experience = settings.jobExperienceLevels.map(level => labels[level]);
-  // The actor's current OpenAPI has no experience field. Supported keywords can
-  // express preferences; LinkedIn decides how closely those preferences match.
-  return {
-    ...(settings.jobSearchUrls.length ? { urls: settings.jobSearchUrls } : {
-      keywords: settings.jobKeywords + (experience.length ? `; experience levels: ${experience.join(' OR ')}` : ''),
-      location: settings.jobLocation, datePosted: settings.jobDatePosted,
-      ...(settings.jobGeoId ? { geoId: settings.jobGeoId } : {}),
-      ...(settings.jobDistanceMiles !== null ? { distance: settings.jobDistanceMiles } : {}),
-      under10Applicants: settings.jobUnder10Applicants, companyIds: settings.jobCompanyIds,
-    }),
-    limitPerSource: settings.jobLimit, scrapeCompany: false,
-    splitByLocation: !settings.jobSearchUrls.length && settings.jobSplitIreland,
-    ...(!settings.jobSearchUrls.length && settings.jobSplitIreland ? { splitCountry: 'IE' } : {}),
-    autoConvertToAiSearch: settings.jobAutoConvertToAiSearch,
-  };
+  const common = { limitPerSource: settings.jobLimit, scrapeCompany: settings.jobScrapeCompany,
+    autoConvertToAiSearch: settings.jobAutoConvertToAiSearch };
+  if (settings.jobSearchUrls.length) return { ...common, urls: settings.jobSearchUrls, splitByLocation: false };
+  const split = { splitByLocation: settings.jobSplitIreland, ...(settings.jobSplitIreland ? { splitCountry: 'IE' } : {}) };
+  const ids = { internship: '1', entry: '2', associate: '3', mid: '4', senior: '4', director: '5', executive: '6' };
+  const selected = [...new Set(settings.jobExperienceLevels.map(level => ids[level]))];
+  if (!selected.length) return { ...common, ...split, keywords: settings.jobKeywords, location: settings.jobLocation,
+    datePosted: settings.jobDatePosted, ...(settings.jobGeoId ? { geoId: settings.jobGeoId } : {}),
+    ...(settings.jobDistanceMiles !== null ? { distance: settings.jobDistanceMiles } : {}),
+    under10Applicants: settings.jobUnder10Applicants, companyIds: settings.jobCompanyIds };
+  const early = selected.filter(id => ['1', '2', '3'].includes(id));
+  const other = selected.filter(id => !early.includes(id));
+  const groups = early.length && other.length && settings.jobLimit >= 2 ? [early, other] : [selected];
+  const urls = groups.map(group => {
+    const url = new URL('https://www.linkedin.com/jobs/search/');
+    const params = url.searchParams;
+    const earlyTerms = { 1: 'intern OR internship', 2: 'graduate OR junior OR "entry level" OR "new grad"', 3: 'associate' };
+    const earlyQuery = group.every(id => earlyTerms[id]) && groups.length > 1;
+    params.set('keywords', earlyQuery ? `(${settings.jobKeywords}) AND (${group.map(id => earlyTerms[id]).join(' OR ')})` : settings.jobKeywords);
+    params.set('location', settings.jobLocation);
+    params.set('f_E', group.join(','));
+    if (settings.jobGeoId) params.set('geoId', settings.jobGeoId);
+    if (settings.jobDistanceMiles !== null) params.set('distance', String(settings.jobDistanceMiles));
+    if (settings.jobUnder10Applicants) params.set('f_EA', 'true');
+    if (settings.jobCompanyIds.length) params.set('f_C', settings.jobCompanyIds.join(','));
+    const window = { past24Hours: 'r86400', pastWeek: 'r604800', pastMonth: 'r2592000' }[settings.jobDatePosted];
+    if (window) params.set('f_TPR', window);
+    return url.href;
+  });
+  return { ...common, ...split, urls, limitPerSource: Math.ceil(settings.jobLimit / groups.length) };
 }
 
 export function linkedinPostInput(settings) {
@@ -169,8 +179,31 @@ export function linkedinPostInput(settings) {
   };
 }
 
+export async function linkedinJobBatch(config, items, limit, capturedAt) {
+  const { isAggregatorUrl } = await import(pathToFileURL(join(config.careerOps, 'url-key.mjs')).href);
+  const jobs = items.map(item => normalizeJob(item, capturedAt)).filter(Boolean).map(job => {
+    const apply = job.applyUrl && new URL(job.applyUrl);
+    const vacancyParam = apply && [...apply.searchParams.keys()].some(key => /^(?:gh_jid|job_?id|requisition_?id|req_?id)$/i.test(key));
+    const direct = apply && !isAggregatorUrl(apply.href) && (vacancyParam || apply.hash || (apply.pathname !== '/'
+      && !/(?:^|\/)(?:careers?|jobs?|apply|opportunities|openings)\/?$/i.test(apply.pathname)))
+      && !/(?:^|\/)(?:login|signin|auth|search)(?:\/|$)/i.test(apply.pathname);
+    return { ...job, applyUrl: direct ? job.applyUrl : null, sourceUrl: job.url, url: direct ? job.applyUrl : job.url };
+  });
+  const details = await readLinkedinJobDetails(config.dataRoot);
+  return { id: 'linkedin', jobs, limit, fetched: items.length, invalid: items.length - jobs.length,
+    onObserved(job, destination) {
+      const detail = { title: job.title, company: job.company, companyLinkedinUrl: job.companyLinkedinUrl,
+        companyWebsite: job.companyWebsite, posterProfileUrl: job.posterProfileUrl, posterName: job.posterName,
+        seniorityLevel: job.seniorityLevel, employmentType: job.employmentType, applicantsCount: job.applicantsCount,
+        sourceUrl: job.sourceUrl, jobUrl: destination, capturedAt: job.capturedAt };
+      details[destination] = details[job.sourceUrl] = detail;
+    },
+    complete: () => atomicJson(detailsPath(config.dataRoot), details),
+  };
+}
+
 export async function scanLinkedinSources({ config, state, now = Date.now, runActor = runPaidActor, runPostModel, force = false,
-  sources = ['jobs', 'posts'] }) {
+  sources = ['jobs', 'posts'], collectJobs }) {
   const settings = readLinkedinSettings(config.dataRoot);
   const token = readApifyToken(config.dataRoot);
   const summary = { jobs: 0, posts: 0, postsAccepted: 0, postsReview: 0, postsRejected: 0, warnings: [] };
@@ -192,46 +225,21 @@ export async function scanLinkedinSources({ config, state, now = Date.now, runAc
     const input = linkedinJobInput(settings);
     const items = await paid(state, settings, token, 'curious_coder/linkedin-jobs-scraper', input, runActor);
     receipt.jobs.fetched = items.length;
-    const { isAggregatorUrl, canonicalJobKey } = await import(pathToFileURL(join(config.careerOps, 'url-key.mjs')).href);
-    const jobs = items.map(item => normalizeJob(item, new Date(now()).toISOString())).filter(Boolean).map(job => {
-      const apply = job.applyUrl && new URL(job.applyUrl);
-      const direct = apply && !isAggregatorUrl(apply.href) && apply.pathname !== '/'
-        && !/(?:^|\/)(?:login|signin|auth|search)(?:\/|$)/i.test(apply.pathname);
-      return { ...job, sourceUrl: job.url, url: direct ? job.applyUrl : job.url };
-    });
-    const careerOps = makeCareerOps(config);
-    const before = new Set((await careerOps.readPending()).map(job => canonicalJobKey(job.url)));
-    const scanModule = await import(pathToFileURL(join(config.careerOps, 'scan.mjs')).href);
-    const paths = { pipelinePath: join(config.dataRoot, 'data', 'pipeline.md'),
-      scanHistoryPath: join(config.dataRoot, 'data', 'scan-history.tsv'),
-      applicationsPath: join(config.dataRoot, 'data', 'applications.md') };
-    const { seen, identityPromotableUrls } = scanModule.loadSeenUrls({}, paths);
-    const batchKeys = new Set();
-    const unseen = jobs.filter(job => {
-      const key = canonicalJobKey(job.url);
-      if (batchKeys.has(key) || scanModule.isOfferSeen(job, seen, identityPromotableUrls)) return false;
-      batchKeys.add(key); return true;
-    });
-    receipt.jobs.eligible = jobs.length;
-    receipt.jobs.duplicates = jobs.length - unseen.length;
-    await scanModule.appendToPipeline(unseen.map(({ jd, posterProfileUrl, posterName, capturedAt, applyUrl,
-      companyLinkedinUrl, companyWebsite, source, postedAt, ...row }) => ({ ...row,
-      postedAt: postedAt ? Date.parse(postedAt) : undefined })), paths);
-    const after = new Set((await careerOps.readPending()).map(job => canonicalJobKey(job.url)));
-    const details = await readLinkedinJobDetails(config.dataRoot);
-    for (const job of jobs) {
-      const detail = { title: job.title, company: job.company, companyLinkedinUrl: job.companyLinkedinUrl,
-        companyWebsite: job.companyWebsite, posterProfileUrl: job.posterProfileUrl, posterName: job.posterName,
-        seniorityLevel: job.seniorityLevel, employmentType: job.employmentType, applicantsCount: job.applicantsCount,
-        sourceUrl: job.sourceUrl, jobUrl: job.url, capturedAt: job.capturedAt };
-      details[job.url] = detail;
-      details[job.sourceUrl] = detail;
-      const key = canonicalJobKey(job.url);
-      if (after.has(key) && !before.has(key)) summary.jobs += state.add(job, 'queued', now());
-      state.attachJob(job);
+    const batch = await linkedinJobBatch(config, items, settings.jobLimit, new Date(now()).toISOString());
+    const saveDetails = batch.complete;
+    batch.complete = async stats => {
+      await saveDetails();
+      Object.assign(receipt.jobs, stats, { admitted: stats.added });
+      summary.jobs = stats.added;
+      await saveReceipt();
+    };
+    receipt.jobs.invalid = batch.invalid;
+    receipt.jobs.fetched = items.length;
+    if (collectJobs) collectJobs(batch);
+    else {
+      const stats = await admitJobCandidates({ config, state, batches: [batch], now });
+      await batch.complete(stats.linkedin);
     }
-    await atomicJson(detailsPath(config.dataRoot), details);
-    receipt.jobs.admitted = summary.jobs;
     receipt.jobs.completed = true;
   })().catch(error => { summary.warnings.push(`LinkedIn jobs: ${clean(error.message, 180)}`); }));
   if (postsDue) tasks.push((async () => {

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installDashboardEvaluation } from './dashboard-evaluation-overlay.mjs';
 
 const defaultOverlayDir = fileURLToPath(new URL('../overlay/', import.meta.url));
 const receiptName = '.harness-dashboard-overlay.json';
@@ -237,6 +238,38 @@ function installApplicationAssistantPanel(source) {
     .replace('<TailoringProviderPanel />', '<TailoringProviderPanel />' + newline + '        <ApplicationAssistantPanel />');
 }
 
+function installTaskConfig(source) {
+  if (source.includes('<HarnessConfigWorkspace nativeSettings={<ConfigForm />} />')) return source;
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const page = installApplicationAssistantPanel(installJobControls(installModelPanel(source)));
+  const panels = ['TailoringProviderPanel', 'ApplicationAssistantPanel', 'JobSettingsPanel', 'ProjectBank', 'ReferralContacts', 'LinkedinSettingsPanel'];
+  const block = page.match(/    <>\r?\n      <div className="mx-auto max-w-2xl px-6 pt-8">([\s\S]*?)<\/div>\s*<ConfigForm \/>\s*<\/>/);
+  if (!block || block[1].trim().split(/\s*\r?\n\s*/).sort().join('') !== panels.map(name => '<' + name + ' />').sort().join('')) {
+    throw new Error('Review the Config page before moving its settings into task sections.');
+  }
+  return page.replace(block[0], '    <HarnessConfigWorkspace nativeSettings={<ConfigForm />} />')
+    .replace(/^import \{ (?:TailoringProviderPanel|ApplicationAssistantPanel|JobSettingsPanel|ProjectBank|ReferralContacts|LinkedinSettingsPanel) \} from "[^"]+";\r?\n/gm, '')
+    .replace('import { ConfigForm }', 'import { HarnessConfigWorkspace } from "@/components/harness-config-workspace";' + newline + 'import { ConfigForm }');
+}
+
+function installTaskConfigForm(source) {
+  if (source.includes('id="native-model-config"')) return source;
+  const single = source.replaceAll('\r\n', '\n');
+  const start = single.indexOf('    <div className="mx-auto max-w-2xl px-6 py-10">\n      <h1');
+  const end = single.indexOf('      {/* Engine mode */}', start);
+  if (start < 0 || end < 0) throw new Error('Review upstream model settings before rebuilding Config.');
+  const result = single.slice(0, start) + [
+    '    <div id="native-model-config" className="mt-6 border-t border-border pt-6">',
+    '      <h2 className="font-display text-xl text-landing">Dashboard assistant and evaluation</h2>',
+    '      <p className="mt-1 text-sm text-muted">Choose the installed AI tool for interactive dashboard runs.</p>',
+    '',
+  ].join('\n') + single.slice(end);
+  return result.replace(/^import \{ (?:CadenceSettings|TemplatesSection) \} from "[^"]+";\n/gm, '')
+    .replace(/^      <(?:CadenceSettings|TemplatesSection)(?: kind="(?:cv|cover)")? \/>\n/gm, '')
+    .replace('        <span className="text-xs text-faint">Local-first · on our roadmap</span>\n', '')
+    .replaceAll('\n', source.includes('\r\n') ? '\r\n' : '\n');
+}
+
 function installSearchEntry(source) {
   let result = replaceAnchor(source,
     '<Link href="/explore" className="inline-flex items-center gap-2 rounded-full bg-brand px-5 py-2.5 text-sm font-medium text-brand-foreground transition hover:bg-brand-200 max-sm:min-h-[44px]">',
@@ -442,7 +475,11 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
 
   const source = join(overlayDir, 'web');
   const owned = new Map([['lib/hermes-events.mjs', await readFile(join(overlayDir, 'events-data.mjs'), 'utf8')]]);
+  owned.set('lib/evaluation-lock-key.mjs', await readFile(new URL('./job-identity.mjs', import.meta.url), 'utf8'));
+  owned.set('lib/harness-job-source-settings.mjs', await readFile(new URL('./job-source-settings.mjs', import.meta.url), 'utf8'));
   owned.set('lib/harness-job-settings.mjs', await readFile(new URL('./job-settings.mjs', import.meta.url), 'utf8'));
+  owned.set('lib/harness-state.mjs', (await readFile(new URL('./state.mjs', import.meta.url), 'utf8')).replaceAll("'./job-identity.mjs'", "'./evaluation-lock-key.mjs'"));
+  owned.set('lib/evaluation-queue.mjs', (await readFile(new URL('./evaluation-queue.mjs', import.meta.url), 'utf8')).replaceAll("'./job-identity.mjs'", "'./evaluation-lock-key.mjs'"));
   owned.set('lib/harness-project-selection.mjs', (await readFile(new URL('./project-selection.mjs', import.meta.url), 'utf8')).replaceAll("'./job-settings.mjs'", "'./harness-job-settings.mjs'"));
   owned.set('lib/harness-linkedin-settings.mjs', await readFile(new URL('./linkedin-settings.mjs', import.meta.url), 'utf8'));
   if (overlayDir === defaultOverlayDir) owned.set('lib/native-jd-archive.mjs', await readFile(join(careerOpsDir, 'lib', 'jd-archive-section.mjs'), 'utf8'));
@@ -459,12 +496,22 @@ export async function installDashboardOverlay(careerOpsDir, { overlayDir = defau
         'initFilters(sp.get("profile") === "1" ? paramsToFilters(sp, seed.filters) : sp.toString() ? paramsToFilters(sp) : seed.filters);',
         exploreViewPath);
     }],
-    [configPagePath, contents => installJobControls(installModelPanel(contents))],
-    [nativeRunPath, installModelTailoring],
+    [configPagePath, contents => overlayDir === defaultOverlayDir ? installTaskConfig(contents) : installJobControls(installModelPanel(contents))],
+    [nativeRunPath, contents => {
+      const route = installModelTailoring(contents);
+      return overlayDir === defaultOverlayDir ? installDashboardEvaluation(route) : route;
+    }],
     [jobStorePath, installModelJobGate],
   ];
   if (overlayDir === defaultOverlayDir) transforms.push([todayPath, installSearchEntry], [portalsPagePath, installPortalsEditor],
-    [configPagePath, installApplicationAssistantPanel],
+    ['components/config-form.tsx', installTaskConfigForm],
+    ['lib/report-persist.mjs', contents => {
+      const name = 'lib/report-persist.mjs';
+      const scoped = replaceAnchor(contents, 'Focused ' + dash + ' ${scope}.', 'Focused (${scope}).', name);
+      return replaceAnchor(scoped,
+        '.replace(/^\\*\\*Evaluation scope:\\*\\*[^\\n]*\\n?/gmi, "")',
+        '.replace(/^(?:\\*\\*)?Evaluation scope:(?:\\*\\*)?[^\\n]*\\n?/gmi, "")', name);
+    }],
     [proxyPath, installApplicationAssistantProxy],
     [cvPdfRoutePath, installDocumentDownloadName],
     [coverButtonPath, installShortCoverButton],

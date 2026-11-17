@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { jobIdentity, evaluationLockName } from './job-identity.mjs';
 import { readFile, mkdir, mkdtemp, writeFile, stat, realpath, rename, rm, open } from 'node:fs/promises';
 import { join, basename, relative, sep, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -200,6 +201,8 @@ function loadUpstream(careerOps) {
     'web/src/lib/evaluation-options.mjs',
     'web/src/lib/report-envelope.mjs',
     'web/src/lib/report-persist.mjs',
+    'web/src/lib/tracker-table.mjs',
+    'path-resolver.mjs',
     'web/src/lib/machine-summary-section.mjs',
     'web/src/lib/pdf-paths.mjs',
     'web/src/lib/pdf-render.mjs',
@@ -246,9 +249,9 @@ export function makeCareerOps(config, execute = run) {
     ...options,
   });
 
-  async function readPending() {
+  async function readPending(path = pipeline) {
     const { parseInbox } = await upstream();
-    const contents = await readOptional(pipeline);
+    const contents = await readOptional(path);
     return parseInbox(contents)
       .filter((job) => !job.done && postingUrl(job.url))
       .map(({ url, role, postedAt, company, location }) => ({ url, title: role, company, location: location ?? '', postedAt }));
@@ -268,23 +271,27 @@ export function makeCareerOps(config, execute = run) {
     return { urls, problems };
   }
 
-  async function scan({ broad = false } = {}) {
-    const before = new Set((await readPending()).map((entry) => entry.url));
+  async function scan({ broad = false, staging, broadOptions = {} } = {}) {
+    const scanPipeline = staging ? join(staging, 'pipeline.md') : pipeline;
+    const scanEnv = staging ? { ...env, CAREER_OPS_PIPELINE: scanPipeline, CAREER_OPS_SCAN_HISTORY: join(staging, 'scan-history.tsv') } : env;
+    const before = new Set((await readPending(scanPipeline)).map((entry) => entry.url));
     let result;
     const problems = [];
     try {
       if (broad) {
-        const budget = (config.broadMaxMinutes ?? 2) * minutes;
+        const budget = (broadOptions.maxMinutes ?? config.broadMaxMinutes ?? 2) * minutes;
         // Unix signals are emulated by the Windows host. Let Career Ops run
         // its normal SIGTERM checkpoint handler inside its own Node process.
         const stop = `setTimeout(()=>{process.emit('SIGTERM')},${budget}).unref()`;
         result = await execute(node, [
           '--import', `data:text/javascript,${encodeURIComponent(stop)}`,
-          join(careerOps, 'scan-ats-full.mjs'), '--json', '--since', '3', '--resume-if-compatible',
-        ], { cwd: careerOps, env, timeout: budget + 25_000 });
+          join(careerOps, 'scan-ats-full.mjs'), '--json', '--since', String(broadOptions.sinceDays ?? 3), '--resume-if-compatible',
+          ...(broadOptions.platforms?.length ? ['--ats', broadOptions.platforms.join(',')] : []),
+          ...(broadOptions.maxBoardsPerPlatform ? ['--limit', String(broadOptions.maxBoardsPerPlatform)] : []),
+        ], { cwd: careerOps, env: scanEnv, timeout: budget + 25_000 });
       } else {
         result = await script('scan.mjs', ['--json'], {
-          env: { ...env, CAREER_OPS_HTTP_CACHE_TTL_MS: '0' },
+          env: { ...scanEnv, CAREER_OPS_HTTP_CACHE_TTL_MS: '0' },
           timeout: 2 * minutes,
         });
       }
@@ -293,7 +300,7 @@ export function makeCareerOps(config, execute = run) {
     }
     // A stopped broad sweep can checkpoint and append some rows before its final receipt.
     const receipt = readJson(result?.stdout);
-    const appended = (await readPending()).filter(({ url }) => !before.has(url)).map(({ url }) => url);
+    const appended = (await readPending(scanPipeline)).filter(({ url }) => !before.has(url)).map(({ url }) => url);
     const urls = [...new Set([...appended, ...(receipt?.added_urls ?? []).filter(postingUrl)])];
     if (result && !receipt) problems.push('Career Ops did not return a scan receipt.');
     if (broad && receipt) {
@@ -312,14 +319,38 @@ export function makeCareerOps(config, execute = run) {
       if (receipt.unverified_zero?.length) problems.push(`${receipt.unverified_zero.length} employer board(s) returned an unverified zero.`);
     }
     if (result?.code && !problems.length) problems.push(`Career Ops scan exited with code ${result.code}.`);
-    return { urls, problems };
+    return { urls, problems, ...(staging ? { receipt } : {}) };
+  }
+
+  async function collectJobs({ broad = false, broadOptions } = {}) {
+    const parent = join(dataRoot, '.harness');
+    await mkdir(parent, { recursive: true });
+    const staging = await mkdtemp(join(parent, 'scan-'));
+    try {
+      // The native scanner writes as it discovers. Redirect its two admission ledgers
+      // so the live board sees only the rows accepted by the combined pipeline.
+      const result = await scan({ broad, staging, broadOptions });
+      const jobs = await readPending(join(staging, 'pipeline.md'));
+      const helpers = await upstream();
+      const history = new Map(helpers.parsedScanHistory(await readOptional(join(staging, 'scan-history.tsv')))
+        .filter(row => row.status === 'added').map(row => [row.url, row]));
+      return { jobs: jobs.map(job => {
+        const row = history.get(job.url) ?? {};
+        return { ...job, source: 'employer', portal: row.portal, fingerprint: row.fingerprint,
+          requisitionId: row.requisition_id, language: row.language, listingKey: row.listing_key,
+          closesAt: row.closes_at, ...(row.trust_score ? { trustScore: Number(row.trust_score), trustFlags: row.trust_flags.split(',') } : {}) };
+      }), problems: result.problems, receipt: result.receipt };
+    } finally {
+      if (relative(parent, staging) === basename(staging)) await rm(staging, { recursive: true, force: true, maxRetries: 2 });
+    }
   }
 
   async function getPosting(job, helpers) {
-    if (job.source === 'apify-linkedin-job' && /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+$/.test(job.url)
-      && typeof job.jd === 'string' && job.jd.length >= helpers.MIN_PREFETCH_JD_CHARS
-      && job.jd.length <= 30_000 && JD_SIGNAL.test(job.jd)
-      && Number.isFinite(Date.parse(job.capturedAt)) && Date.now() - Date.parse(job.capturedAt) < 24 * 60 * minutes) {
+    const age = Date.now() - Date.parse(job.capturedAt);
+    const freshDescription = typeof job.jd === 'string' && job.jd.length >= helpers.MIN_PREFETCH_JD_CHARS
+      && job.jd.length < 30_000 && JD_SIGNAL.test(job.jd) && !helpers.isTruncatedJd(job.jd)
+      && age >= 0 && age < 24 * 60 * minutes;
+    if (freshDescription && job.source === 'apify-linkedin-job' && /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d+$/.test(job.url)) {
       return { jd: job.jd };
     }
     const first = await script('fetch-jd.mjs', [job.url], { timeout: 35_000 });
@@ -334,6 +365,10 @@ export function makeCareerOps(config, execute = run) {
       if (found.code !== 0) {
         const detail = readJson(found.stderr);
         if (detail?.code === 'unavailable') return { status: 'skip', reason: 'The employer’s posting is unavailable.' };
+        // Employer portals sometimes expose the JD to their feed but render no
+        // readable text. Use only a fresh capture from the exact vacancy.
+        if (freshDescription && job.source === 'fantastic-jobs' && job.sourceUrl
+          && helpers.canonicalJobKey(job.sourceUrl) === helpers.canonicalJobKey(job.url)) return { jd: job.jd };
         if (!detail || ['navigation_error', 'no_playwright'].includes(detail.code)) throw new Error('Career Ops could not read this job description. Check network access and Playwright Chromium.');
         return { status: 'review', reason: 'The public job description could not be read. Open the posting to review it.' };
       }
@@ -387,14 +422,24 @@ export function makeCareerOps(config, execute = run) {
     return { job: match, originalUrl: job.url };
   }
 
-  async function model(prompt, directory, step, signal) {
+  async function model(prompt, directory, step, signal, usage) {
     const final = join(directory, `${step}.md`);
+    usage?.started?.();
     const result = await execute(codex, [
       '--ask-for-approval', 'never', 'exec',
       '-c', 'sandbox_mode="read-only"', '-c', 'web_search="disabled"',
       '-c', 'mcp_servers={}', '--ignore-user-config', '--skip-git-repo-check',
-      '--ephemeral', '--output-last-message', final, '-',
+      '--ephemeral', ...(usage ? ['--json'] : []), '--output-last-message', final, '-',
     ], { cwd: dataRoot, env, input: prompt, timeout: (config.modelTimeoutMinutes ?? 4) * minutes, signal });
+    if (usage) {
+      const turns = String(result.stdout || '').split(/\r?\n/).map(readJson).filter(event => event?.type === 'turn.completed');
+      const measured = turns.map(turn => turn.usage);
+      if (measured.length && measured.every(item => Number.isSafeInteger(item?.input_tokens) && item.input_tokens >= 0
+        && Number.isSafeInteger(item.output_tokens) && item.output_tokens >= 0)) {
+        usage.measured?.(measured.reduce((sum, item) => ({ input: sum.input + item.input_tokens,
+          output: sum.output + item.output_tokens, cached: sum.cached + (item.cached_input_tokens || 0) }), { input: 0, output: 0, cached: 0 }));
+      }
+    }
     if (result.code !== 0) throw new Error(`Codex failed during Career Ops ${step} (exit ${result.code}). Check CLI sign-in and availability.`);
     const text = await readOptional(final);
     if (!text.trim()) throw new Error(`Codex returned no Career Ops ${step} output.`);
@@ -623,11 +668,40 @@ export function makeCareerOps(config, execute = run) {
     }
   }
 
-  async function prepare(incoming, { beforeEvaluate, onMatch, reserveDraft }) {
+  async function existingEvaluation(url, helpers) {
+    const text = await readOptional(helpers.resolveTrackerPath(dataRoot));
+    const key = jobIdentity(url);
+    const row = helpers.parseApplications(text, dataRoot, careerOps).find(app => {
+      const links = [app.url, app.applyLink].flatMap(value => String(value || '').match(/https:\/\/[^\s)<>]+/g) || []);
+      return links.some(link => jobIdentity(link) === key);
+    });
+    const num = /^\d+$/.test(row?.n || '') ? row.n.padStart(3, '0') : '';
+    const reportFile = String(row?.report || '').match(/(?:^|[\/(])(\d{3,}-[a-z0-9-]+\.md)\)?$/i)?.[1];
+    if (!num || !reportFile?.startsWith(num + '-')) return null;
+    const score = Number.parseFloat(row.score);
+    if (!Number.isFinite(score) || score < 0 || score > 5) return null;
+    const markdown = await readOptional(join(dataRoot, 'reports', reportFile));
+    const reportUrl = getReportHeader(markdown, 'URL').match(/https:\/\/[^\s)<>]+/)?.[0];
+    if (!reportUrl || jobIdentity(reportUrl) !== key) return null;
+    return { num, reportFile, markdown, score };
+  }
+
+  async function prepare(incoming, hooks = {}) {
     const helpers = await upstream();
     const resolved = await resolveEmployer(incoming, helpers);
     if (resolved.status) return resolved;
-    const { job, originalUrl } = resolved;
+    const { job } = resolved;
+    await mkdir(join(dataRoot, '.harness'), { recursive: true });
+    const lock = await helpers.acquirePipelineLock(join(dataRoot, '.harness', evaluationLockName(job.url)), { timeoutMs: 120, maxWaitMs: 160 });
+    try {
+      if (hooks.isBlocked?.(job)) return { status: 'skip', reason: 'This posting was flagged or rejected.' };
+      const known = await existingEvaluation(job.url, helpers);
+      if (known && hooks.scoreOnly) return { status: 'evaluated', score: known.score, reason: 'Existing Career Ops evaluation.' };
+      return await prepareResolved(resolved, helpers, hooks, known);
+    } finally { await lock.release(); }
+  }
+
+  async function prepareResolved({ job, originalUrl }, helpers, { beforeEvaluate, onMatch, reserveDraft, scoreOnly, isBlocked, usage }, known) {
     const profile = 'config/profile.yml';
     const [candidate, profileText] = await Promise.all([
       readOptional(join(dataRoot, 'cv.md')),
@@ -674,7 +748,11 @@ export function makeCareerOps(config, execute = run) {
     try {
       let report;
       let fit;
-      if (saved && /^\d{3,}$/.test(saved.num) && /^\d{3,}-[a-z0-9-]+\.md$/.test(saved.reportFile) && saved.reportFile.startsWith(`${saved.num}-`)) {
+      if (known) {
+        report = { num: known.num, reportFile: known.reportFile };
+        fit = officialFit({ markdown: known.markdown, job, jd, upstream: helpers, minScore: config.minScore });
+      }
+      if (!report && saved && /^\d{3,}$/.test(saved.num) && /^\d{3,}-[a-z0-9-]+\.md$/.test(saved.reportFile) && saved.reportFile.startsWith(`${saved.num}-`)) {
         const existing = await readOptional(join(dataRoot, 'reports', saved.reportFile));
         if (existing && getReportHeader(existing, 'URL').replace(/^<|>$/g, '') === job.url) {
           report = saved;
@@ -706,7 +784,7 @@ export function makeCareerOps(config, execute = run) {
           prefetchedJd: jd,
           evaluationInstructions: selectedInstructions + '\nUse an ASCII hyphen in the title and punctuation instead of em dashes. The requested posting URL is the exact URL value for the report header.',
         });
-        const text = await model(attachInputs(prompt, files), scratch, 'evaluation');
+        const text = await model(attachInputs(prompt, files), scratch, 'evaluation', undefined, usage);
         const envelope = helpers.parseReportEnvelope(text);
         const outcome = helpers.evaluateRunOutcome({ envelope, noOutputMessage: null, sawError: false, cleanExit: true, text });
         if (!outcome.ok) {
@@ -722,6 +800,7 @@ export function makeCareerOps(config, execute = run) {
           helpers,
         ), jd);
         fit = officialFit({ markdown, job, jd, upstream: helpers, minScore: config.minScore });
+        if (isBlocked?.(job)) return { status: 'skip', reason: 'This posting was flagged or rejected.' };
         report = await helpers.persistEvaluation({
           spawnFn: (bin, args, childOptions) => spawn(bin, args, { ...childOptions, env }),
           execPath: node,
@@ -738,6 +817,7 @@ export function makeCareerOps(config, execute = run) {
         await writeFile(marker, JSON.stringify({ num: report.num, reportFile: report.reportFile }));
         await rename(marker, checkpoint);
       }
+      if (scoreOnly) return { ...fit, status: 'evaluated' };
       if (fit.status) return fit;
       await onMatch?.(fit);
       const autoCv = config.autoCv !== false;
@@ -787,5 +867,6 @@ export function makeCareerOps(config, execute = run) {
     }
   }
 
-  return { importAlerts, scan, readPending, prepare, tailorReport };
+  const scoredJob = async url => existingEvaluation(url, await upstream());
+  return { importAlerts, scan, collectJobs, readPending, scoredJob, prepare, tailorReport };
 }

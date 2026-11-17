@@ -1,66 +1,116 @@
-import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdir, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { scanLinkedinSources } from './linkedin-discovery.mjs';
+import { scanLinkedinSources, linkedinJobBatch } from './linkedin-discovery.mjs';
 import { readApifyToken, readLinkedinSettings } from './linkedin-settings.mjs';
+import { readJobSourceSettings } from './job-source-settings.mjs';
+import { withPipelineUsage, appendPipelineHistory, refreshPipelineCharges } from './pipeline-usage.mjs';
+import { readSettledActorCost } from './apify-client.mjs';
+import { admitJobCandidates } from './job-admission.mjs';
+import { collectFantasticJobs, normalizeFantasticJob } from './fantastic-jobs.mjs';
 
 const clean = value => String(value ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replaceAll('\u2014', ',').slice(0, 300);
+const ids = ['employer', 'broad', 'linkedin', 'fantastic'];
 
-// Manual discovery only. Evaluation, email import, hiring posts and delivery are
-// separate actions. Employer admission finishes before LinkedIn reads the same
-// canonical seen-url registry, so both sources share the existing inbox dedup.
-export async function runJobPipeline({ config, state, careerOps, now = Date.now, scanLinkedin = scanLinkedinSources }) {
-  if (!state.acquire('tick')) return { busy: true, message: 'Another discovery or preparation run is active. Retry after it finishes.' };
-  const receipt = { operation: 'job-pipeline', startedAt: new Date(now()).toISOString(), finishedAt: null,
-    employer: { status: 'running', added: 0, warnings: [] },
-    linkedin: { status: 'pending', added: 0, warnings: [] }, warnings: [] };
+export function runJobPipeline(options) {
+  return withPipelineUsage(meter => runPipeline({ ...options, meter }));
+}
+
+async function runPipeline({ config, state, careerOps, meter, now = Date.now, scanLinkedin = scanLinkedinSources,
+  collectFantastic = collectFantasticJobs, sources, lockHeld = false, scheduled = false, employerStatus = 'queued', broadStatus = 'queued', replay }) {
+  const settings = readJobSourceSettings(config.dataRoot);
+  const linkedin = readLinkedinSettings(config.dataRoot);
+  const enabled = { employer: settings.employer.enabled, broad: scheduled ? settings.broad?.scheduled === true : settings.broad?.enabled === true,
+    linkedin: linkedin.jobsEnabled, fantastic: settings.fantastic.enabled };
+  if (sources && (!Array.isArray(sources) || !sources.length || sources.some(id => !ids.includes(id)))) {
+    throw new Error('Choose one or more valid job sources.');
+  }
+  if (!scheduled && settings.mode === 'pick' && !sources) throw new Error('Choose job sources before running the pipeline.');
+  const chosen = sources ?? ids;
+  const details = Object.fromEntries(ids.map(id => [id, { status: 'pending', added: 0, warnings: [] }]));
+  const receipt = { operation: replay ? 'job-pipeline-replay' : 'job-pipeline', ...(replay ? { label: 'Rechecked saved Apify results' } : {}),
+    startedAt: new Date(now()).toISOString(), finishedAt: null, ...details, warnings: [] };
   const directory = join(config.dataRoot, '.harness');
   const persist = async () => {
+    receipt.usage = meter.snapshot();
     await mkdir(directory, { recursive: true });
     const target = join(directory, 'job-pipeline-status.json');
-    const temporary = `${target}.${randomUUID()}.tmp`;
+    const temporary = target + '.' + randomUUID() + '.tmp';
     try { await writeFile(temporary, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 }); await rename(temporary, target); }
     finally { await rm(temporary, { force: true }); }
   };
+  if (!lockHeld && !state.acquire('tick')) return { busy: true, message: 'Another discovery or preparation run is active. Retry after it finishes.' };
   try {
-    await persist();
-    try {
-      const result = await careerOps.scan({ broad: false });
-      receipt.employer.added = result.urls.length;
-      receipt.employer.warnings = result.problems.map(clean);
-      receipt.employer.status = result.problems.length ? 'partial' : 'complete';
-      state.set('last_fast_attempt', now());
-    } catch (error) {
-      receipt.employer.status = 'failed'; receipt.employer.warnings.push(clean(error.message));
-    }
-    // Keep both sources in one serialized run, but do not let a partial employer
-    // board response prevent the independent LinkedIn search.
-    try {
-      const settings = readLinkedinSettings(config.dataRoot);
-      if (!settings.jobsEnabled) {
-        receipt.linkedin.status = 'disabled';
-        receipt.linkedin.reason = 'Enable LinkedIn jobs in Config to include this source.';
-      } else if (!readApifyToken(config.dataRoot)) {
-        receipt.linkedin.status = 'blocked';
-        receipt.linkedin.reason = 'Save an Apify token in Config to search LinkedIn jobs.';
+    await refreshPipelineCharges(directory, state, readApifyToken(config.dataRoot), readSettledActorCost);
+    const batches = [];
+    for (const id of ids) {
+      const detail = details[id];
+      if (replay) {
+        const saved = replay[id];
+        if (!saved) { detail.status = 'skipped'; continue; }
+        if (!['linkedin', 'fantastic'].includes(id) || !Array.isArray(saved.items)) throw new Error('Choose a saved job dataset to recheck.');
+        const batch = id === 'linkedin' ? await linkedinJobBatch(config, saved.items, linkedin.jobLimit, saved.capturedAt)
+          : { id, jobs: saved.items.map(item => normalizeFantasticJob(item, saved.capturedAt)).filter(Boolean), limit: settings.fantastic.input.limit };
+        batches.push(batch);
+        Object.assign(detail, { status: 'collected', fetched: saved.items.length, captured: batch.jobs.length,
+          invalid: saved.items.length - batch.jobs.length, savedRunId: saved.runId });
+      } else if (!enabled[id]) {
+        detail.status = 'disabled'; detail.reason = 'Enable this job source in Config to include it.';
+      } else if (!chosen.includes(id)) {
+        detail.status = 'skipped'; detail.reason = 'This source was not selected for this run.';
+      } else if (['linkedin', 'fantastic'].includes(id) && !readApifyToken(config.dataRoot)) {
+        detail.status = 'blocked'; detail.reason = 'Save an Apify token in Config to search this source.';
       } else {
-        receipt.linkedin.status = 'running'; await persist();
-        const result = await scanLinkedin({ config, state, now, force: true, sources: ['jobs'] });
-        receipt.linkedin.added = result.jobs;
-        receipt.linkedin.warnings = result.warnings.map(clean);
-        receipt.linkedin.status = result.warnings.length ? 'partial' : 'complete';
+        detail.status = 'running';
+        await persist();
         try {
-          const detail = JSON.parse(await readFile(join(directory, 'linkedin-scan-status.json'), 'utf8'));
-          if (detail.jobs?.due) Object.assign(receipt.linkedin, { fetched: detail.jobs.fetched,
-            duplicates: detail.jobs.duplicates ?? 0, eligible: detail.jobs.eligible ?? 0 });
-        } catch { /* A missing optional count does not change source completion. */ }
+          if (id === 'employer' || id === 'broad') {
+            const broad = id === 'broad';
+            state.set(broad ? 'last_broad_attempt' : 'last_fast_attempt', now());
+            const result = await careerOps.collectJobs({ broad, ...(broad ? { broadOptions: settings.broad } : {}) });
+            const native = result.receipt ?? {};
+            Object.assign(detail, { fetched: native.found ?? native.postingsKept ?? result.jobs.length, scannedBoards: native.scanned ?? native.companiesScanned,
+              sourceFiltered: native.filtered, sourceDuplicates: native.duplicates, captured: result.jobs.length,
+              warnings: result.problems.map(clean) });
+            if (broad) Object.assign(detail, { availableBoards: native.companiesAvailable, checkpointAvailable: native.checkpointAvailable, sourceStatus: native.datasetStatus });
+            batches.push({ id, jobs: result.jobs, limit: settings[id].limit, status: broad ? broadStatus : employerStatus });
+          } else if (id === 'linkedin') {
+            const result = await scanLinkedin({ config, state, now, force: true, sources: ['jobs'], collectJobs: batch => {
+              batches.push(batch);
+              detail.captured = batch.jobs.length;
+              detail.fetched = batch.fetched; detail.invalid = batch.invalid;
+            } });
+            detail.warnings = result.warnings.map(clean);
+          } else {
+            state.set('last_fantastic_attempt', now());
+            const result = await collectFantastic({ state, settings: linkedin, token: readApifyToken(config.dataRoot), input: settings.fantastic.input, now });
+            batches.push({ id, jobs: result.jobs, limit: settings.fantastic.input.limit });
+            Object.assign(detail, { fetched: result.fetched, invalid: result.invalid, captured: result.jobs.length });
+          }
+          detail.status = detail.warnings.length ? (batches.some(batch => batch.id === id) ? 'partial' : 'failed') : 'collected';
+        } catch (error) {
+          detail.status = 'failed'; detail.warnings.push(clean(error.message));
+        }
+      }
+    }
+    const addedUrls = [];
+    try {
+      const stats = await admitJobCandidates({ config, state, batches, now, runStartedAt: receipt.startedAt, addedUrls });
+      for (const batch of batches) {
+        Object.assign(details[batch.id], stats[batch.id]);
+        await batch.complete?.(stats[batch.id]);
+        if (details[batch.id].status === 'collected') details[batch.id].status = 'complete';
       }
     } catch (error) {
-      receipt.linkedin.status = 'failed'; receipt.linkedin.warnings.push(clean(error.message));
+      for (const batch of batches) {
+        if (details[batch.id].status === 'complete') continue;
+        details[batch.id].status = 'failed'; details[batch.id].warnings.push('Job admission: ' + clean(error.message));
+      }
     }
-    receipt.warnings = [...receipt.employer.warnings, ...receipt.linkedin.warnings];
+    receipt.warnings = ids.flatMap(id => details[id].warnings);
     receipt.finishedAt = new Date(now()).toISOString();
     await persist();
-    return receipt;
-  } finally { state.release('tick'); }
+    await appendPipelineHistory(directory, receipt);
+    return { ...receipt, addedUrls };
+  } finally { if (!lockHeld) state.release('tick'); }
 }

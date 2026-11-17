@@ -69,7 +69,8 @@ export function stageFor(status, inbox = false) {
   if (/interview|assessment/.test(s)) return 'Interview';
   if (/respond/.test(s)) return 'Responded';
   if (/applied/.test(s)) return 'Applied';
-  if (/reject|discard|skip|withdraw|expired|closed/.test(s)) return 'Closed';
+  if (/reject|discard/.test(s)) return 'Rejected';
+  if (/skip|withdraw|expired|closed/.test(s)) return 'Closed';
   if (/evaluated|shortlist|ready/.test(s)) return 'Evaluated';
   return 'Other';
 }

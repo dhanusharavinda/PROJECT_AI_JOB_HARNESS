@@ -13,16 +13,18 @@ async function makeFixture(t) {
   const dataRoot = await mkdtemp(join(tmpdir(), 'career-harness-'));
   const state = openState(dataRoot);
   t.after(async () => { state.close(); await rm(dataRoot, { recursive: true, force: true }); });
-  const config = { dataRoot, broadEveryMinutes: 360, jobsPerTick: 2, maxAttempts: 4 };
+  const config = { dataRoot, careerOps: join(process.cwd(), 'private', 'career-ops'), broadEveryMinutes: 360, jobsPerTick: 2, maxAttempts: 4 };
   const out = join(dataRoot, 'output');
   await mkdir(out);
   const pdf = join(out, 'test.pdf');
   await writeFile(pdf, '%PDF-1.4');
-  const careerOps = { readPending: async () => [], importAlerts: async () => none, scan: async () => none };
+  const careerOps = { readPending: async () => [], importAlerts: async () => none, collectJobs: async () => ({ jobs: [], problems: [] }) };
   return { state, config, careerOps, pdf };
 }
 
 test('URL identities ignore marketing parameters and normalize LinkedIn jobs', () => {
+  assert.equal(canonicalJobUrl('https://ats.example.org/careers/#/jobs/abc'), 'https://ats.example.org/careers#/jobs/abc');
+  assert.notEqual(jobIdentity('https://ats.example.org/#/job/101'), jobIdentity('https://ats.example.org/#/job/102'));
   assert.equal(canonicalJobUrl('https://boards.greenhouse.io/example/jobs/456?gh_src=abc#desc'), job.url);
   assert.equal(canonicalJobUrl('https://ie.linkedin.com/jobs/view/applied-ai-engineer-123/?trk=email'), 'https://www.linkedin.com/jobs/view/123');
   assert.equal(canonicalJobUrl('https://user:password@example.com/jobs/1'), null);
@@ -32,7 +34,7 @@ test('URL identities ignore marketing parameters and normalize LinkedIn jobs', (
 test('old discovery is visible but silent and a later alias alerts once', async t => {
   const f = await makeFixture(t);
   f.careerOps.readPending = async () => [job];
-  f.careerOps.scan = async ({ broad }) => broad ? none : { urls: [job.url], problems: [] };
+  f.careerOps.collectJobs = async () => ({ jobs: [], problems: [] });
   const order = [];
   const telegram = { sendText: async message => order.push(message), sendPdf: async () => order.push('pdf') };
   assert.equal((await runTick({ ...f, telegram, scanOnly: true })).baseline, 1);

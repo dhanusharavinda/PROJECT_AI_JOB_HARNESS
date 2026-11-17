@@ -10,6 +10,18 @@ title_filter:
     - Artificial Intelligence
     - Machine Learning
     - ML Engineer
+    - ML Software Engineer
+    - ML Intern
+    - AI Graduate
+    - Graduate AI
+    - AI and Data Graduate
+    - AI & Data Graduate
+    - Junior Data Scientist
+    - Data Scientist I
+    - Data Science Intern
+    - NLP Engineer
+    - Reinforcement Learning
+    - AI Reinforcement Training
     - ML Science
     - ML Platform
     - MLOps
@@ -36,6 +48,9 @@ location_filter:
 scan_history:
   dedup_include_location: true
 tracked_companies:
+  - name: Pinterest
+    careers_url: https://job-boards.greenhouse.io/pinterest
+    enabled: true
   - name: Intercom
     careers_url: https://job-boards.greenhouse.io/intercom
     enabled: true

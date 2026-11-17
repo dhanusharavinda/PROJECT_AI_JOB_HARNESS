@@ -14,7 +14,7 @@ const windows = [
   { start: "secondStart", end: "secondEnd", label: "Second window (optional)" },
 ] as const;
 
-export function JobSettingsPanel() {
+export function JobSettingsPanel({ section }: { section: "drafts" | "schedule" }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -43,12 +43,12 @@ export function JobSettingsPanel() {
     setError("");
     try {
       const response = await fetch("/api/job-settings", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...settings, section }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not save settings.");
       setSettings(result);
-      setStatus("Job automation settings saved.");
+      setStatus(section === "drafts" ? "Document settings saved." : "Scan schedule saved.");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not save settings.");
     } finally {
@@ -56,11 +56,12 @@ export function JobSettingsPanel() {
     }
   }
 
-  return <section aria-labelledby="job-automation-heading" className="mt-8 border-t border-border pt-6">
-    <h2 id="job-automation-heading" className="font-display text-xl tracking-tight text-landing">Job automation</h2>
-    <p className="mt-1 text-sm text-muted">These settings apply where the Career Ops worker runs. Set up Dots or a cloud host for checks while this PC is off.</p>
+  const title = section === "drafts" ? "Automatic documents" : "Employer scan schedule";
+  return <section id={section === "drafts" ? "job-automation-heading" : "employer-scan-windows"} aria-label={title}>
+    <h2 className="font-display text-xl tracking-tight text-landing">{title}</h2>
+    {section === "schedule" && <p className="mt-1 text-sm text-muted">Times use Europe/Dublin. Scheduled checks run while the worker host is online.</p>}
     {settings && <form onSubmit={save} className="mt-4 space-y-5 text-sm">
-      <fieldset disabled={busy} className="space-y-3">
+      {section === "drafts" && <fieldset disabled={busy} className="space-y-3">
         <legend className="font-medium text-foreground">Drafts for verified jobs</legend>
         <label className="flex items-center gap-2"><input type="checkbox" checked={settings.autoCv} onChange={e => edit("autoCv", e.target.checked)} /> Auto-tailor CV</label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={settings.autoCover} onChange={e => edit("autoCover", e.target.checked)} /> Auto-draft cover letter</label>
@@ -68,8 +69,8 @@ export function JobSettingsPanel() {
           <label>Minimum score out of 5<input className={field} type="number" required step="0.1" min={1} max={5} value={settings.minimumScore} onChange={e => edit("minimumScore", e.target.valueAsNumber)} /></label>
           <label>Jobs drafted per day<input className={field} type="number" required min={1} max={50} value={settings.dailyLimit} onChange={e => edit("dailyLimit", e.target.valueAsNumber)} /></label>
         </div>
-      </fieldset>
-      <fieldset disabled={busy} className="space-y-3">
+      </fieldset>}
+      {section === "schedule" && <fieldset disabled={busy} className="space-y-3">
         <legend className="font-medium text-foreground">Employer scan windows (Dublin time)</legend>
         {windows.map(({ start, end, label }) => <div key={start}>
           <p className="text-muted">{label}</p>
@@ -83,8 +84,8 @@ export function JobSettingsPanel() {
           <label>Off-peak interval (min)<input className={field} type="number" required min={5} max={1440} value={settings.offPeakMinutes} onChange={e => edit("offPeakMinutes", e.target.valueAsNumber)} /></label>
         </div>
         <label className="flex items-center gap-2"><input type="checkbox" checked={settings.weekdaysOnly} onChange={e => edit("weekdaysOnly", e.target.checked)} /> Use peak windows on weekdays only</label>
-      </fieldset>
-      <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save job settings"}</Button>
+      </fieldset>}
+      <Button type="submit" disabled={busy}>{busy ? "Saving…" : section === "drafts" ? "Save document settings" : "Save scan schedule"}</Button>
     </form>}
     {!settings && !error && <p role="status" className="mt-3 text-sm text-muted">Loading job settings…</p>}
     {status && <p role="status" className="mt-3 text-sm text-muted">{status}</p>}

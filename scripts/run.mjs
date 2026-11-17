@@ -11,6 +11,7 @@ import { providerSettings } from '../src/model-provider.mjs';
 import { readJobSettings } from '../src/job-settings.mjs';
 import { scanLinkedinSources, researchLinkedinJob, reclassifyLinkedinPosts } from '../src/linkedin-discovery.mjs';
 import { runJobPipeline } from '../src/job-pipeline.mjs';
+import { processDiscoveryEvaluations } from '../src/discovery-evaluations.mjs';
 
 const [command = 'help', argument] = process.argv.slice(2);
 
@@ -49,6 +50,20 @@ async function main() {
     }
     if (argument === '--build') return;
     const child = spawn(process.execPath, ['server.mjs', 'start', '-p', String(config.dashboardPort)], options);
+    // The dashboard owns this timer only while its server is alive. Each subprocess
+    // works on one durable row and exits so restarts can recover interrupted work.
+    let evaluator;
+    const checkEvaluations = () => {
+      if (child.exitCode !== null || evaluator) return;
+      evaluator = spawn(process.execPath, [join(root, 'scripts/run.mjs'), 'evaluate-pending', '--one'], {
+        cwd: root, env: process.env, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'],
+      });
+      evaluator.once('error', error => console.error('Career Ops evaluator: ' + error.message));
+      evaluator.once('close', () => { evaluator = undefined; });
+    };
+    const poll = setInterval(checkEvaluations, 15_000);
+    const startup = setTimeout(checkEvaluations, 5_000);
+    child.once('exit', () => { clearInterval(poll); clearTimeout(startup); });
     child.on('error', error => { console.error(error.message); process.exitCode = 1; });
     child.on('exit', code => { process.exitCode = code ?? 1; });
     return;
@@ -87,9 +102,19 @@ async function main() {
 
   const state = openState(config.stateDir);
   try {
+    if (command === 'evaluate-pending') {
+      const { makeCareerOps } = await import('../src/career-ops.mjs');
+      const preferences = readJobSettings(config.dataRoot, config.minScore);
+      const careerOps = makeCareerOps({ ...config, minScore: preferences.minimumScore, autoCv: false, autoCover: false });
+      const result = await processDiscoveryEvaluations({ config, state, careerOps, limit: argument === '--one' ? 1 : config.jobsPerTick });
+      if (result.warnings?.length) console.error(result.warnings.join('\n'));
+      return;
+    }
     if (command === 'job-pipeline') {
       const { makeCareerOps } = await import('../src/career-ops.mjs');
-      console.log(JSON.stringify(await runJobPipeline({ config, state, careerOps: makeCareerOps(config) })));
+      if (argument && !argument.startsWith('--sources=')) throw new Error('Use --sources=employer,broad,linkedin,fantastic to choose job sources.');
+      const sources = argument?.slice('--sources='.length).split(',');
+      console.log(JSON.stringify(await runJobPipeline({ config, state, careerOps: makeCareerOps(config), sources })));
       return;
     }
     if (command === 'linkedin-filter') {
@@ -177,6 +202,10 @@ async function main() {
       : telegram;
     const summary = await runTick({ config: workerConfig, state, careerOps: makeCareerOps(workerConfig),
       telegram: delivery, gmail, scanOnly: argument === '--scan-only', scheduled: cloud });
+    if (argument !== '--scan-only' && !summary.busy) {
+      summary.evaluations = await processDiscoveryEvaluations({ config: workerConfig, state,
+        careerOps: makeCareerOps({ ...workerConfig, autoCv: false, autoCover: false }), limit: config.jobsPerTick });
+    }
     console.log(JSON.stringify(summary));
     if (summary.problems.length || cloud && summary.warnings.some(message => message.includes('Gmail collection failed'))) process.exitCode = 1;
   } finally {

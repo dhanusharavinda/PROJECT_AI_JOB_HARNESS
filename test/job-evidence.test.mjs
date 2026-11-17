@@ -25,7 +25,7 @@ test('archived JD extraction excludes model evaluation claims and unrelated sect
 });
 
 test('board mapping retains terminal and unknown stages, and never invents seniority', () => {
-  const statuses = {Evaluated:'Evaluated',Applied:'Applied',Responded:'Responded',Assessment:'Interview',Interview:'Interview',Offer:'Offer',Hired:'Hired',Rejected:'Closed',Discarded:'Closed',SKIP:'Closed',Custom:'Other'};
+  const statuses = {Evaluated:'Evaluated',Applied:'Applied',Responded:'Responded',Assessment:'Interview',Interview:'Interview',Offer:'Offer',Hired:'Hired',Rejected:'Rejected',Discarded:'Rejected',SKIP:'Closed',Custom:'Other'};
   for(const [value,stage] of Object.entries(statuses)) assert.equal(stageFor(value),stage);
   assert.equal(stageFor('',true),'Inbox');
   assert.equal(explicitSeniority('Associate Director, AI Engineering'), 'Director / Executive');

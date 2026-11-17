@@ -36,6 +36,7 @@ export const linkedinDefaults = {
   jobGeoId: '',
   jobDistanceMiles: null,
   jobAutoConvertToAiSearch: true,
+  jobScrapeCompany: false,
   jobSearchUrls: [],
   jobDatePosted: 'past24Hours',
   jobLimit: 20,
@@ -43,7 +44,7 @@ export const linkedinDefaults = {
   jobUnder10Applicants: false,
   jobCompanyIds: [],
   jobSplitIreland: false,
-  jobExperienceLevels: [],
+  jobExperienceLevels: ['entry', 'associate', 'mid'],
   postsEnabled: false,
   postQueries: ['hiring AI engineer', 'machine learning engineer vacancy', 'LLM engineer opening'],
   postAuthorUrls: [],
@@ -90,14 +91,14 @@ function linkedinUrls(value, segment) {
 
 export function validateLinkedinSettings(input) {
   const value = Object.fromEntries(Object.keys(linkedinDefaults).map(key => [key, input?.[key]]));
-  if (!['jobsEnabled', 'postsEnabled', 'jobUnder10Applicants', 'jobSplitIreland', 'jobAutoConvertToAiSearch', 'postAiEnabled', 'postKeywordPrefilter', 'postLocationKeywordFilter', 'postSearchByLocation'].every(key => typeof value[key] === 'boolean')
+  if (!['jobsEnabled', 'postsEnabled', 'jobUnder10Applicants', 'jobSplitIreland', 'jobAutoConvertToAiSearch', 'jobScrapeCompany', 'postAiEnabled', 'postKeywordPrefilter', 'postLocationKeywordFilter', 'postSearchByLocation'].every(key => typeof value[key] === 'boolean')
     || typeof value.jobKeywords !== 'string' || !value.jobKeywords.trim() || value.jobKeywords.length > 500
     || typeof value.jobLocation !== 'string' || !value.jobLocation.trim() || value.jobLocation.length > 120
     || typeof value.jobGeoId !== 'string' || !/^\d{0,30}$/.test(value.jobGeoId)
     || (value.jobDistanceMiles !== null && (!Number.isInteger(value.jobDistanceMiles) || value.jobDistanceMiles < 0 || value.jobDistanceMiles > 500))
     || !linkedinUrls(value.jobSearchUrls, '/jobs/search') || value.jobSearchUrls.length > 5
     || !['past24Hours', 'pastWeek', 'pastMonth', 'anyTime'].includes(value.jobDatePosted)
-    || !Number.isInteger(value.jobLimit) || value.jobLimit < 1 || value.jobLimit > 50
+    || !Number.isInteger(value.jobLimit) || value.jobLimit < 1 || value.jobLimit > 1000
     || !Number.isInteger(value.jobIntervalMinutes) || value.jobIntervalMinutes < 30 || value.jobIntervalMinutes > 1440
     || !strings(value.jobCompanyIds, 20, 30) || value.jobCompanyIds.some(id => !/^\d+$/.test(id))
     || !strings(value.jobExperienceLevels, linkedinExperienceChoices.length, 30)

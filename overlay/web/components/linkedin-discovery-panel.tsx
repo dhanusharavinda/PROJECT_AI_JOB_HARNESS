@@ -105,7 +105,7 @@ export function LinkedinPostsFeed() {
     <div className="flex flex-wrap items-center gap-3 text-sm">
       <Button type="button" disabled={busy || !enabled} onClick={() => void scan()}>{busy && !filtering ? "Scanning…" : "Search hiring posts"}</Button>
       <Button type="button" variant="outline" disabled={busy || !posts.length} onClick={() => void recheck()}>{filtering ? "Checking saved posts…" : aiEnabled ? "Recheck saved posts with AI" : "Recheck saved posts locally"}</Button>
-      <Link href="/config#linkedin-settings" className="font-medium text-brand-text underline-offset-2 hover:underline">Search settings</Link>
+      <Link href="/config#linkedin-posts" className="font-medium text-brand-text underline-offset-2 hover:underline">Post search settings</Link>
       <Link href="/pipeline?tab=INBOX" className="font-medium text-brand-text underline-offset-2 hover:underline">Pipeline inbox</Link>
     </div>
     {!enabled && <p className="text-sm text-muted">Save your Apify token and enable hiring posts in Config to start collecting posts.</p>}

@@ -5,52 +5,137 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 
-type SourceResult = { status: string; added: number; fetched?: number; duplicates?: number; reason?: string; warnings: string[] };
-type Receipt = { startedAt: string; finishedAt: string | null; employer: SourceResult; linkedin: SourceResult };
+type SourceResult = { status: string; added: number; fetched?: number; eligible?: number; duplicates?: number; rejected?: number; limited?: number; reasons?: Record<string, number>; scannedBoards?: number; availableBoards?: number; checkpointAvailable?: boolean; invalid?: number; sourceStatus?: Record<string, string>; reason?: string; warnings?: string[] };
+type Usage = { estimatedUsd: number; costBasis: string; modelTokens: number; actorRuns: number; reportedUsd: number; estimatedOnlyUsd: number };
+type Evaluation = {jobs: number; scored: number; pending: number; calls: number; unmetered: number; tokens: number; cached: number};
+type Receipt = { label?: string; evaluation?: Evaluation; startedAt: string; finishedAt: string | null; employer?: SourceResult; broad?: SourceResult; linkedin?: SourceResult; fantastic?: SourceResult; sources?: Record<string, SourceResult>; usage?: Usage };
+type Source = { id: string; label: string; enabled: boolean; paid: boolean };
+type Configuration = { sources: Source[]; tokenSet: boolean; perRunCapUsd: number; settings: { mode: string } };
+const labels: Record<string, string> = { employer: "Career Ops employer boards", broad: "Career Ops broad ATS", linkedin: "LinkedIn Jobs", fantastic: "Fantastic.jobs career sites" };
+const money = (value: number) => new Intl.NumberFormat("en-IE", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(value);
+const when = (value: string) => new Date(value).toLocaleString("en-IE", { timeZone: "Europe/Dublin", dateStyle: "medium", timeStyle: "short" });
 
 function sourceText(source: SourceResult) {
-  if (source.status === "disabled" || source.status === "blocked") return source.reason;
-  if (source.status === "pending") return "Waiting for employer search";
+  if (["disabled", "blocked", "skipped", "unselected"].includes(source.status)) return source.reason || source.status;
+  if (source.status === "pending") return "Waiting";
   if (source.status === "running") return "Searching";
-  return `${source.added} new jobs${source.fetched !== undefined ? ` from ${source.fetched} collected` : ""}${source.duplicates ? `, ${source.duplicates} duplicates skipped` : ""}${source.status === "partial" ? ", partial results" : source.status === "failed" ? ", search failed" : ""}`;
+  const counts = [
+    source.scannedBoards === undefined ? "" : source.scannedBoards + (source.availableBoards === undefined ? "" : " of " + source.availableBoards) + " boards scanned",
+    source.fetched === undefined ? "" : source.fetched + " collected",
+    source.invalid ? source.invalid + " unusable records" : "",
+    source.eligible === undefined ? "" : source.eligible + " eligible",
+    source.duplicates === undefined ? "" : source.duplicates + " duplicates",
+    source.rejected ? source.rejected + " filtered out" : "",
+    source.limited ? source.limited + " above the source limit" : "",
+    source.added + " new",
+    source.status === "failed" ? "search failed" : source.status === "partial" ? "partial results" : "",
+  ];
+  return counts.filter(Boolean).join(", ");
+}
+
+function usageText(usage: Usage | undefined) {
+  if (!usage) return "Usage was not recorded for this run.";
+  const amount = money(usage.estimatedUsd);
+  const cost = usage.costBasis === "upper-bound" ? "Up to " + amount
+    : usage.costBasis === "mixed" ? money(usage.reportedUsd) + " reported + up to " + money(usage.estimatedOnlyUsd) : amount + " reported";
+  return "Collection · " + cost + " · " + usage.modelTokens.toLocaleString("en-IE") + " model tokens · " + usage.actorRuns + " Apify " + (usage.actorRuns === 1 ? "run" : "runs");
+}
+
+function evaluationText(value: Evaluation) {
+  const done = value.jobs - value.scored - value.pending;
+  return "Fit evaluation · " + value.scored + " scored, " + value.pending + " pending"
+    + (done ? ", " + done + " need review or skipped" : "") + " · " + value.tokens.toLocaleString("en-IE") + " reported tokens"
+    + (value.cached ? " (" + value.cached.toLocaleString("en-IE") + " cached input)" : "")
+    + (value.unmetered ? " + " + value.unmetered + " calls without token totals" : "")
+    + (value.calls ? ". Codex billing amount unavailable." : ".");
+}
+
+function sourceEntries(receipt: Receipt) {
+  if (receipt.sources) return Object.entries(receipt.sources);
+  return (["employer", "broad", "linkedin", "fantastic"] as const).flatMap(id => receipt[id] ? [[id, receipt[id]] as const] : []);
 }
 
 export function JobPipelineRunner() {
   const router = useRouter();
   const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [history, setHistory] = useState<Receipt[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [configuration, setConfiguration] = useState<{ linkedinEnabled: boolean; tokenSet: boolean; perRunCapUsd: number } | null>(null);
+  const [configuration, setConfiguration] = useState<Configuration | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/job-pipeline", { cache: "no-store", signal: controller.signal }).then(response => response.json()).then(data => {
-      if (!controller.signal.aborted) { setReceipt(data.result); setConfiguration(data); if (data.error) setError(data.error); }
-    }).catch(() => { if (!controller.signal.aborted) setError("Could not load discovery status. Refresh this page."); });
-    return () => controller.abort();
-  }, []);
+    async function load() {
+      try {
+        const response = await fetch("/api/job-pipeline", { cache: "no-store", signal: controller.signal });
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (Array.isArray(data.history)) setHistory(data.history);
+        setReceipt(data.result);
+        if (data.error || !data.sources) throw new Error(data.error || "Could not load discovery status.");
+        setConfiguration(data);
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load discovery status.");
+      }
+    }
+    void load();
+    const timer = window.setInterval(() => { void load(); }, busy ? 5000 : 30000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [busy]);
+
+  const pick = configuration?.settings.mode === "pick";
+  const enabled = configuration?.sources.filter(source => source.enabled) ?? [];
+  const selected = pick ? enabled.filter(source => picked.includes(source.id)) : enabled;
+  const paid = selected.filter(source => source.paid).length;
   async function run() {
+    if (busy || !selected.length) return;
     setBusy(true); setError("");
     try {
-      const response = await fetch("/api/job-pipeline", { method: "POST" });
+      const response = await fetch("/api/job-pipeline", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(pick ? { sources: selected.map(source => source.id) } : {}) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.result?.message ?? data.error ?? "Could not run job discovery.");
-      setReceipt(data.result); router.refresh();
+      setReceipt(data.result);
+      if (Array.isArray(data.history)) setHistory(data.history);
+      router.refresh();
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not run job discovery."); }
     finally { setBusy(false); }
   }
   return <section aria-label="Run job discovery" className="my-5 space-y-3 border-y border-border py-4">
+    {pick && <fieldset disabled={busy} className="space-y-2"><legend className="text-sm font-medium">Sources for this run</legend>
+      <div className="flex flex-wrap gap-x-5 gap-y-2">{enabled.map(source => <label key={source.id} className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={picked.includes(source.id)} onChange={event => setPicked(old => event.target.checked ? [...old, source.id] : old.filter(id => id !== source.id))} />{source.label}</label>)}</div></fieldset>}
     <div className="flex flex-wrap items-center gap-3">
-      <Button type="button" disabled={busy} onClick={() => void run()}>{busy ? "Searching employer boards and LinkedIn…" : "Run pipeline"}</Button>
-      <Link href="/config#linkedin-settings" className="text-sm font-medium text-brand-text hover:underline">Discovery settings</Link>
+      <Button type="button" disabled={busy || !selected.length} onClick={() => void run()}>{busy ? "Searching job sources…" : "Run pipeline"}</Button>
+      <Link href="/config#job-sources" className="text-sm font-medium text-brand-text hover:underline">Job source settings</Link>
     </div>
-    <p className="max-w-prose text-sm text-muted">Search your configured employer career boards and enabled LinkedIn jobs, then add new roles to the inbox after duplicate checks. Hiring posts, email imports and AI evaluation have separate actions.</p>
-    {configuration && <p className="text-xs text-muted">Employer search has no Apify charge. {configuration.linkedinEnabled && configuration.tokenSet ? `LinkedIn jobs are enabled, with a $${configuration.perRunCapUsd.toFixed(2)} per-run Apify cap and your saved monthly cap.` : "LinkedIn jobs need an enabled source and saved Apify token in Config."}</p>}
-    {receipt && <div aria-live="polite" className="space-y-1 text-sm">
-      <p className="text-xs text-muted">{receipt.finishedAt ? "Last run" : "Latest run started"}: {new Date(receipt.finishedAt ?? receipt.startedAt).toLocaleString("en-IE", { timeZone: "Europe/Dublin", dateStyle: "medium", timeStyle: "short" })}</p>
-      <p><span className="font-medium">Employer boards:</span> {sourceText(receipt.employer)}</p>
-      <p><span className="font-medium">LinkedIn jobs:</span> {sourceText(receipt.linkedin)}</p>
-      {[...receipt.employer.warnings, ...receipt.linkedin.warnings].map((message, index) => <p key={index} className="text-muted">{message}</p>)}
+    {configuration && <div className="space-y-1 text-xs text-muted">
+      {!enabled.length ? <p>Enable a job source in Config to start.</p> : !pick && <p>Enabled sources: {enabled.map(source => source.label).join(", ")}.</p>}
+      {selected.length > 0 && <p>{paid > 0 && configuration.tokenSet ? "Maximum Apify spend for this selection: " + money(paid * configuration.perRunCapUsd) + ", subject to the remaining monthly budget."
+        : paid > 0 ? "Save an Apify token in Config to run the selected paid sources." : "Selected sources use no Apify credits."}</p>}
     </div>}
+    <p className="text-xs text-muted">New eligible jobs are queued for fit evaluation. Each run shows its collection charges and subsequent evaluation usage.</p>
+    {receipt && <div aria-live="polite" className="space-y-1 text-sm">
+      <p className="font-medium">{receipt.label || (receipt.finishedAt ? "Last run" : "Run started")} · {when(receipt.finishedAt ?? receipt.startedAt)}</p>
+      {sourceEntries(receipt).map(([id, source]) => <div key={id}>
+        <p><span className="font-medium">{labels[id] || id}</span> · {sourceText(source)}</p>
+        {source.reasons && Object.keys(source.reasons).length > 0 && <p className="text-xs text-muted">Filtered by {Object.entries(source.reasons).map(([key, value]) =>
+          (({ experience: "experience", incomplete: "missing details", blocked: "flag or rejection", applicants: "applicant count", title: "role", location: "location" } as Record<string, string>)[key] || key) + " (" + value + ")").join(", ")}.</p>}
+        {source.checkpointAvailable && <p className="text-xs text-muted">Progress saved for a compatible broad scan.</p>}
+        {source.sourceStatus && <details className="text-xs text-muted"><summary className="cursor-pointer">Directory status</summary>
+          <ul className="mt-1">{Object.entries(source.sourceStatus).map(([name, status]) => <li key={name}>{name} · {status}</li>)}</ul></details>}
+        {source.warnings?.map((message, index) => <p key={index} className="text-xs text-muted">{message}</p>)}
+      </div>)}
+      {receipt.finishedAt && <p className="pt-1 text-xs text-muted">{usageText(receipt.usage)}</p>}
+      {receipt.evaluation && <p className="text-xs text-muted">{evaluationText(receipt.evaluation)}</p>}
+    </div>}
+    {history.length > 0 && <details className="text-sm"><summary className="cursor-pointer font-medium">Run history ({history.length})</summary>
+      <ol className="mt-2 max-h-80 space-y-3 overflow-auto">{history.map(item => <li key={item.startedAt}>
+        <p>{item.label && <>{item.label} · </>}{when(item.finishedAt ?? item.startedAt)} · {usageText(item.usage)}</p>
+        {item.evaluation && <p className="text-xs text-muted">{evaluationText(item.evaluation)}</p>}
+        <p className="text-xs text-muted">{sourceEntries(item).map(([id, source]) => (labels[id] || id) + ": " + sourceText(source)).join(" · ")}</p>
+      </li>)}</ol></details>}
     {error && <p role="alert" className="text-sm text-red-700 dark:text-rose-300">{error}</p>}
   </section>;
 }

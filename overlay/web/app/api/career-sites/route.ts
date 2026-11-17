@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { patchPortalFiltersText } from "@/lib/portals-config.mjs";
 import { readFileSync } from "node:fs";
 import * as yaml from "js-yaml";
 import { careerOpsRoot, portalsConfigPath } from "@/lib/career-ops";
@@ -49,4 +52,51 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ error: "Could not update the watchlist. Check the configured YAML file." }, { status: 500 });
   }
+}
+
+
+type WatchFilters = { titles: string[]; excludedTitles: string[]; locations: string[]; excludedLocations: string[] };
+type Watchlist = {
+  tracked_companies?: unknown[];
+  title_filter?: { positive?: string[]; negative?: string[] };
+  location_filter?: { allow?: string[]; block?: string[] };
+};
+
+function readWatchFilters() {
+  const path = portalsConfigPath(careerOpsRoot());
+  const source = readFileSync(path, "utf8");
+  const config = yaml.load(source) as Watchlist;
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid watchlist.");
+  const filters = { titles: config.title_filter?.positive ?? [], excludedTitles: config.title_filter?.negative ?? [],
+    locations: config.location_filter?.allow ?? [], excludedLocations: config.location_filter?.block ?? [] };
+  if (!Object.values(filters).every(value => Array.isArray(value) && value.every(item => typeof item === "string"))) throw new Error("Invalid filters.");
+  return { path, config, source, filters, revision: createHash("sha256").update(source).digest("hex") };
+}
+
+export function GET() {
+  try {
+    const { config, filters, revision } = readWatchFilters();
+    return Response.json({ filters, revision, companies: config.tracked_companies?.length ?? 0 }, { headers: { "Cache-Control": "no-store" } });
+  } catch { return Response.json({ error: "Could not read the active employer watchlist." }, { status: 500 }); }
+}
+
+export async function PUT(request: Request) {
+  const body = await readJsonObject<{ filters?: WatchFilters; revision?: string }>(request);
+  const filters = body?.filters;
+  if (!filters || ![filters.titles, filters.excludedTitles, filters.locations, filters.excludedLocations].every(list =>
+    Array.isArray(list) && list.length <= 250 && list.every(item => typeof item === "string" && item.trim() && item.length <= 300 && !/[\p{Cc}\p{Cf}]/u.test(item))))
+    return Response.json({ error: "Enter up to 250 plain-text terms per list, one per line." }, { status: 400 });
+  try {
+    const watch = readWatchFilters();
+    if (watch.revision !== body.revision) return Response.json({ error: "The watchlist changed since you opened Config. Reload the filters and retry." }, { status: 409 });
+    if (isDeepStrictEqual(filters, watch.filters)) return Response.json({ revision: watch.revision });
+    const merged = { ...watch.config, title_filter: { ...watch.config.title_filter, positive: filters.titles },
+      location_filter: { ...watch.config.location_filter, allow: filters.locations } };
+    if (watch.config.title_filter?.negative || filters.excludedTitles.length) merged.title_filter.negative = filters.excludedTitles;
+    if (watch.config.location_filter?.block || filters.excludedLocations.length) merged.location_filter.block = filters.excludedLocations;
+    const patch = patchPortalFiltersText(watch.source, filters.titles, filters.locations);
+    const text = patch && isDeepStrictEqual(yaml.load(patch), merged) ? patch : yaml.dump(merged, { lineWidth: 100, noRefs: true });
+    atomicWriteWithBackup(watch.path, text);
+    return Response.json({ revision: createHash("sha256").update(text).digest("hex") });
+  } catch { return Response.json({ error: "Could not update the active employer watchlist." }, { status: 500 }); }
 }
